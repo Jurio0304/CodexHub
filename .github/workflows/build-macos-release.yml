@@ -6,7 +6,7 @@ on:
       tag:
         description: "Existing GitHub Release tag to use for updater URLs and optional asset upload."
         required: true
-        default: "v0.5.7"
+        default: "v0.6.0"
       upload_to_release:
         description: "Upload unsigned macOS assets and merged latest.json to the existing GitHub Release."
         required: true
@@ -15,7 +15,7 @@ on:
 jobs:
   macos-release:
     name: macOS unsigned release
-    runs-on: macos-14
+    runs-on: macos-15
     permissions:
       contents: write
 
@@ -26,10 +26,10 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Setup pnpm
-        run: npm install -g pnpm
+        run: npm install -g pnpm@11
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

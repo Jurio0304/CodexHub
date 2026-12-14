@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
+import { uiCopy } from "../App";
 import type { TaskLog, TaskStep, TaskStepStatus } from "../models";
 import {
   OperationProgressModal,
@@ -9,6 +10,8 @@ import {
   finalizeOperationProgressHost,
   mergeOperationProgressHost,
   operationHostStatusFromSteps,
+  operationStepPresentation,
+  runtimeWriterBlockSummary,
   settleOperationStepsAfterFailure,
   type OperationProgressCopy,
   type OperationProgressHost
@@ -64,6 +67,40 @@ function step(status: TaskStepStatus, stepId: string = status): TaskStep {
     endedAt: null
   };
 }
+
+test.each([
+  ["Another verified CodexHub runtime operation is active.", "runtimeLockActiveSummary"],
+  ["The CodexHub runtime lock identity could not be verified safely.", "runtimeLockIdentitySummary"],
+  ["The CodexHub runtime lock could not be acquired.", "runtimeLockUnavailableSummary"],
+  ["The locked Codex runtime floor could not be verified safely.", "runtimeFloorUnverifiedSummary"]
+] as const)("writer rejection remains visible in failed and skipped step summaries: %s", (reason, field) => {
+  for (const localized of [uiCopy.en, uiCopy.zh]) {
+    for (const [status, stepId] of [
+      ["failed", "official-installer"],
+      ["skipped", "remote-native-mirror"],
+      ["skipped", "runtime-reconcile"],
+      ["failed", "final-verification"]
+    ] as const) {
+      const presentation = operationStepPresentation(localized, {
+        ...step(status, stepId),
+        summary: `${reason} Installation stopped; remaining methods were skipped.`
+      });
+      expect(presentation.title).toBe(localized.codexOperation.steps[stepId][0]);
+      expect(presentation.summary).toBe(localized.codexOperation[field]);
+    }
+    expect(runtimeWriterBlockSummary(localized.codexOperation, `Update stopped on alpha: ${reason}`))
+      .toBe(localized.codexOperation[field]);
+  }
+});
+
+test("the final upload failure does not promise another installation method", () => {
+  for (const localized of [uiCopy.en, uiCopy.zh]) {
+    const presentation = operationStepPresentation(localized, step("failed", "local-upload"));
+    expect(presentation.summary).toBe(localized.codexOperation.fallbackFailedSummary);
+    expect(presentation.summary).not.toMatch(/next|下一/);
+    expect(runtimeWriterBlockSummary(localized.codexOperation, "curl: (28) Operation timed out")).toBeUndefined();
+  }
+});
 
 const detailLog: TaskLog = {
   id: "log-1",

@@ -11,6 +11,8 @@ import type {
   ProfileImportExport,
   ProfileApplyOptions,
   ProfilePatch,
+  ProxyPreview,
+  ProxyStatus,
   RemoteCodexAction,
   RemoteCodexBatchHostPlan,
   RemoteCodexBatchResult,
@@ -156,6 +158,15 @@ export const desktopApi: CodexHubApi = {
   checkStableUpdate: () => requiredInvoke<AppUpdateStatusDto>("check_stable_update"),
   installStableUpdate: () => requiredInvoke<AppUpdateStatusDto>("install_stable_update"),
   detectNetworkProxy: () => requiredInvoke<NetworkProxyStatusDto>("detect_network_proxy"),
+  detectTunnelProxy: () => requiredInvoke<number | null>("detect_tunnel_proxy"),
+  listProxyTunnels: () => requiredInvoke<ProxyStatus[]>("list_proxy_tunnels"),
+  refreshProxyTunnels: (hostIds) => requiredInvoke<ProxyStatus[]>("refresh_proxy_tunnels", { hostIds }),
+  previewProxyTunnel: (hostId, remotePort) => requiredInvoke<ProxyPreview>("preview_proxy_tunnel", { hostId, remotePort }),
+  setProxyTunnel: (hostId, action, options) => requiredInvoke<ProxyStatus>("set_proxy_tunnel", { hostId, action, options }),
+  onProxyNavigate: async (handler) => {
+    assertTauriRuntime("list_proxy_tunnels");
+    return listen("proxy-navigate", () => handler());
+  },
   getSettings: () =>
     requiredInvoke<AppSettings>("get_settings").then((settings) => {
       const normalized = normalizeSettings(settings);

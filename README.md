@@ -21,7 +21,7 @@
   </p>
 
   <p>
-    <img alt="Release" src="https://img.shields.io/badge/release-v0.5.7-2563eb" />
+    <img alt="Release" src="https://img.shields.io/badge/release-v0.6.0-2563eb" />
     <img alt="License" src="https://img.shields.io/badge/license-MIT-16a34a" />
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20macOS%20%2B%20Linux-0078D4" />
     <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB" />
@@ -60,6 +60,7 @@ CodexHub is a desktop control console for one practical workflow: prepare a Wind
 * Imports safe aliases from the local SSH config in read-only mode (`%USERPROFILE%\.ssh\config` on Windows, `~/.ssh/config` on macOS/Linux).
 * Adds, updates, or deletes only CodexHub-managed SSH config blocks with timestamped backups.
 * Tests SSH with `ssh <HostAlias> echo ok`.
+* Manages authenticated, per-host Codex tunnels from **Proxy**, with automatic reconnection, traffic counters and tray controls.
 * Refreshes each completed host immediately during batch tests, using the same configurable timeout as Monitor sampling.
 * Probes Linux remotes for OS, architecture, shell, PATH, Codex CLI, command availability, `~/.codex/config.toml`, API env readiness, and skill counts.
 * Installs or updates the real remote `codex` command in the remote user's home directory.
@@ -123,11 +124,11 @@ For the Linux desktop app:
 
 For everyday use, download the latest stable build from this repository's Releases page.
 
-* Windows: download and run `CodexHub_0.5.7_x64-setup.exe`; signed stable installers can check and install future Windows updates from Settings.
-* macOS Apple Silicon: download `CodexHub_0.5.7_aarch64.dmg`, open it, and move `CodexHub.app` to Applications. The v0.5.7 macOS artifact is unsigned/ad-hoc, so macOS may require Control-click > Open or Privacy & Security approval the first time. Only trust files downloaded from this repository's Release page.
+* Windows: download and run `CodexHub_0.6.0_x64-setup.exe`; signed stable installers can check and install future Windows updates from Settings.
+* macOS Apple Silicon: download `CodexHub_0.6.0_aarch64.dmg`, open it, and move `CodexHub.app` to Applications. The v0.6.0 macOS artifact is unsigned/ad-hoc, so macOS may require Control-click > Open or Privacy & Security approval the first time. Only trust files downloaded from this repository's Release page.
 * The `.app.tar.gz` asset is for the in-app updater. macOS users should install from the `.dmg`, not by manually extracting the updater archive.
-* Linux Ubuntu/Debian x86_64: install `CodexHub_0.5.7_amd64.deb`. Linux uses the macOS-style appearance by default and can be switched in Settings. Validated Linux stable builds participate in the signed updater feed.
-* Linux Ubuntu/Debian arm64: install `CodexHub_0.5.7_arm64.deb`. Validated Linux stable builds participate in the signed updater feed.
+* Linux Ubuntu/Debian x86_64: install `CodexHub_0.6.0_amd64.deb`. Linux uses the macOS-style appearance by default and can be switched in Settings. Validated Linux stable builds participate in the signed updater feed.
+* Linux Ubuntu/Debian arm64: install `CodexHub_0.6.0_arm64.deb`. Validated Linux stable builds participate in the signed updater feed.
 * If Settings update checks fail, CodexHub opens a log dialog and records the run in Tasks for later review.
 
 ## ⚡ Quick Start
@@ -166,6 +167,26 @@ For everyday use, download the latest stable build from this repository's Releas
 * After a successful install or update method, CodexHub keeps a verified standalone target on the canonical executable selected through `~/.codex/packages/standalone/current`: `bin/codex` for local and current official package releases, including the official package's exact `codex -> bin/codex` compatibility link, or `codex` for the legacy official layout. It verifies that the target, managed launcher, and login-shell `codex` command report the same version. Each writer takes a current-user PID/starttime lock, re-reads the runtime after locking, and rejects both the candidate and post-write state below the highest verified version floor.
 * After final verification, Install and Profile apply remove only obsolete, strictly marked managed releases. Update additionally adopts every direct `releases/<entry>` version that has one canonical executable layout, matches its binary-reported version, and is strictly older than the newly verified version. The exact official `codex -> bin/codex` compatibility link counts as the same canonical package layout; independent or noncanonical second paths remain ambiguous. Each eligible release, launcher capture, and known residual launcher/helper link is moved into `~/.codex-hub/deletion-backups/update-<UTC>-<PID>/`. The task result reports the safe backup ID; the backup is retained for manual inspection, so disk space is not reclaimed until that backup is explicitly deleted. Current, targeted, same/newer, invalid-marker, raced, active, or otherwise uncertain releases stay in place. All cleanup shares the runtime writer lock, rechecks current-UID processes, requires a same-filesystem no-replace move, and never overwrites an existing backup. Only this reversible staged-Update path may tolerate an unreadable `/proc/<pid>/exe` for a stable, double-read current-user `sshd`, `(sd-pam)`, `sftp-server`, or `fusermount3` session helper; an exact `/usr/lib/systemd/systemd --user` or `/lib/systemd/systemd --user` process with no extra argument; or a zombie with state `Z`, an empty command line, `Threads: 1`, and only its leader TID. PID/starttime/state/comm/full-command-line identity and the zombie task proof where applicable must remain stable at every candidate check, and the task summary reports the ignored process count. Install/Profile cleanup remains strict, while any new, changed, unknown, multi-thread zombie, or Codex-like process still defers cleanup.
 
+### Route Remote Codex Through a Local Proxy
+
+Open **Proxy** between **Hosts** and **Monitor**. Keep your local HTTP CONNECT proxy running.
+
+**Adopt an existing Windows tunnel**
+
+1. Select a host and click **Refresh & adopt selected** to adopt just that host. With no selection, **Refresh & adopt** automatically adopts compatible tunnels in the visible list. Search narrows that list.
+2. Look for **Adopted · Original port**. CodexHub backs up the recognized `start-tunnels.ps1` script and makes it skip only the adopted aliases. The existing SSH process and ports stay in use. ChatGPT keeps running without a restart.
+3. Adopted tunnels keep their original access rules. Other users on a shared server may still be able to use the proxy. **Pause** and **Stop** close the forward and keep its configuration under CodexHub management. Resuming or reconnecting reuses the original ports.
+
+4. To switch to authentication, choose **Detach**. The old forward stops and the script continues skipping that host. The proxy stays off until you enable it again. New tunnels default to automatic port selection.
+
+**Create an authenticated tunnel**
+
+1. Choose **Auto** or specify a local HTTP proxy port. This changes the app's global network preference. Choose **Diagnose** to check the host. It needs Linux, Python 3.6+, curl, SSH remote forwarding and a working `~/.local/bin/codex` on the login shell PATH.
+2. Enable one host or select several. Review the proposed ports and launcher status before confirming. Finish active work first, as applying or restoring settings can briefly reconnect the remote App service.
+3. The new route uses per-host authentication and accepts HTTPS CONNECT for official OpenAI, ChatGPT and related content domains on port 443. Codex child processes may inherit this restriction. **Pause** retains the remote setting. **Stop** restores the previous remote settings. If you create a separate tunnel, the old forward can remain open.
+
+For either type, use **Configure** to enable **Reconnect automatically** and **Restore when CodexHub starts**. Adopted tunnels reconnect on their original fixed ports. Enable **Launch at login** and **Minimize to tray** for unattended use. **Quit** ends forwarding for all managed tunnels. On the next launch, CodexHub restores enabled, unpaused tunnels according to their startup preferences.
+
 ### Use Workspace Terminal, Files, Split, and Transfers
 
 * Terminal opens local shells or existing SSH aliases in tabs. Disconnects stay visible and can be reconnected; resize, search, scrollback, screen-reader mode, and large-paste confirmation are available from the workspace and Settings.
@@ -194,8 +215,8 @@ For everyday use, download the latest stable build from this repository's Releas
 
 ## ⚠️ Known Limitations
 
-* The v0.5.7 macOS artifact remains unsigned/ad-hoc; Developer ID signing and notarization are not configured yet.
-* Linux desktop packages target Ubuntu/Debian x86_64 and arm64 `.deb` first; rpm, AppImage, Snap, and Flatpak are not in scope for v0.5.7.
+* The v0.6.0 macOS artifact remains unsigned/ad-hoc; Developer ID signing and notarization are not configured yet.
+* Linux desktop packages target Ubuntu/Debian x86_64 and arm64 `.deb` first; rpm, AppImage, Snap, and Flatpak are not in scope for v0.6.0.
 * CodexHub does not automatically register SSH hosts inside Codex App.
 * CodexHub can reload the current SSH user's remote Codex processes after profile apply, but it cannot force the local ChatGPT/Codex App to reconnect or use private app IPC.
 * Remote reload is available only inside profile apply; there is no standalone Host reload button.

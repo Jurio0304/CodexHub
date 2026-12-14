@@ -688,7 +688,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "codexhub"
-version = "0.5.7"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -718,6 +718,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "winreg 0.55.0",
 ]
 
 [[package]]

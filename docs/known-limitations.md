@@ -31,7 +31,19 @@ No public stable API was found for either of these local App actions:
 
 After a profile is applied, CodexHub can use SSH to send `SIGTERM` to strictly confirmed Codex processes owned by the current remote UID. The default mode targets App services and preserves interactive CLI/exec sessions; users may skip reload or explicitly acknowledge stopping all confirmed remote Codex sessions. This can prompt the local App to establish a replacement service, but it does not control the local App itself.
 
-If no replacement App service is observed within 15 seconds, the saved configuration remains active and the result directs the user to `Settings > Codex > Connections` in the local ChatGPT/Codex App. Remote reload is available only inside profile apply; there is no standalone Host reload button.
+If no replacement App service is observed within 15 seconds, the saved configuration remains active and the result directs the user to `Settings > Codex > Connections` in the local ChatGPT/Codex App. Profile and proxy changes may reload App services. Hosts has no standalone reload button.
+
+### Proxy tunnels
+
+Windows adoption supports verified forwards owned by the recognized `start-tunnels.ps1` supervisor. Manual **Refresh & adopt** adopts compatible tunnels for checked hosts, or for the visible list if none are checked. CodexHub backs up the script and makes it skip only adopted aliases. Unverified or unrelated forwards stay outside CodexHub's control.
+
+Adoption preserves the running SSH connection, original ports and remote settings without restarting ChatGPT. The original access rules remain in effect. Other users on the server may still reach a shared loopback proxy. Adopted forwards have no CodexHub relay authentication, destination filtering or traffic counters. Automatic reconnection requires the original ports to be available. **Pause** and **Stop** close the forward while keeping the settings and adoption record. The original script continues to skip that alias.
+
+New authenticated tunnels require a local unauthenticated HTTP CONNECT proxy on IPv4 loopback, a working credential store and trusted, noninteractive OpenSSH access. Auto mode tries the Windows static proxy first when eligible. PAC scripts and authenticated upstream proxies are unsupported. Linux hosts need Python 3.6+, curl, readable TCP listener information under `/proc/net`, and permission to forward ports. The official-site check measures tunnel setup and reachability, independent of model access or account quota.
+
+The private proxy file belongs to the remote SSH user. Other processes with the same UID and administrators may read it. Existing terminal shells may retain previously exported variables until reopened. Creating a separate authenticated tunnel may leave an older forward accessible. Use **Stop** to restore the authenticated tunnel's previous settings before changing the SSH target or switching installations.
+
+Both tunnel types require CodexHub and the local proxy to stay running. **Minimize to tray** keeps forwarding active. **Quit** stops managed forwards. At the next launch, including **Launch at login**, CodexHub restores only enabled, unpaused tunnels with startup recovery selected.
 
 CodexHub never reads or writes local ChatGPT/Codex App private files, databases, sockets, caches, or IPC. The normal host-registration fallback still uses verified SSH aliases, copyable commands, and manual App settings steps.
 
@@ -75,6 +87,8 @@ The documented Codex App remote flow targets Linux remote machines with SSH acce
 
 Remote Codex install/update also expects a writable `~/.local/bin` and `~/.codex`. CodexHub tries four methods sequentially on each host: the strict-TLS official standalone installer, a validated remote npmmirror native package, remote npm with the npmmirror registry and user-owned prefix, then a locally downloaded and validated native package uploaded with SCP. When an eligible local loopback HTTP/HTTPS proxy exists, the official stage first opens one temporary SSH reverse tunnel per concurrent host; a single reverse listener cannot be shared across unrelated remote machines. Tunnel/network failure falls back to direct access before the mirror chain, and authenticated, SOCKS, or non-loopback proxies are not supported. The mirror-native methods need `python3`, `tar`, and a supported Linux CPU architecture (`x86_64` or `aarch64`); the npm method needs remote npm; the local-upload fallback still needs working SSH/SCP. A method-level success is provisional until final path/version/shell verification passes.
 
+A shared runtime-writer rejection stops installation on that host: remaining installation methods, runtime reconciliation, and cleanup are skipped while final read-only state probes still refresh Host readiness. Live progress and retained task summaries preserve the lock or version-state rejection instead of promising another download method. A live lock owner, including an installer still running after its SSH connection ended, stays protected; the existing lock protocol reclaims only owners confirmed stale through UID/PID/starttime checks.
+
 Some SSH non-interactive shells do not read user startup files, so a plain `ssh <HostAlias> 'codex --version'` may still miss the repaired PATH until the next login or interactive shell. CodexHub repairs `.bashrc` or `.zshrc`, `.profile`, and existing `.bash_profile` / `.zprofile`; the resolver also checks known user install roots directly. Host probes resolve the login shell from `$SHELL` or the passwd database, then inspect the current, login, and supported interactive shell contexts with marker-filtered output so startup banners cannot corrupt the result. This detects custom Node paths initialized only by `.bashrc` or `.zshrc`, while retaining bounded SSH timeouts and safe source/count diagnostics. Install/Update final verification still requires the login-shell command; current non-login shell visibility remains diagnostic and produces a PATH warning without blocking successful runtime verification or old-release cleanup.
 
 If a remote host's CA bundle rejects HTTPS downloads with a self-signed certificate error, the safer long-term fix is to repair that host's trust store. For first-run recovery, CodexHub keeps the official installer strict but may retry npmmirror native package downloads with certificate checks disabled, limited to npmmirror URLs and marked as `npm-mirror-native-insecure-tls` in the task log. If the insecure retry returns HTML instead of package metadata, CodexHub reports the likely captive portal or network authentication issue and continues through the remaining npm-mirror and local-upload fallbacks.
@@ -105,7 +119,7 @@ New CodexHub-managed hosts may be bootstrapped with a one-time remote password. 
 
 ## No Wrapper Dependency
 
-The MVP intentionally does not require a separate remote Codex wrapper command. The user-facing command stays `codex`; when a stored profile key is applied, CodexHub may install a same-name `~/.local/bin/codex` launcher only to source `~/.codex-hub/env` and exec the real binary. Post-apply reload is a direct SSH `/proc` operation and does not add another user-facing command.
+The user-facing command stays `codex`. A same-name `~/.local/bin/codex` launcher can load the profile environment and the optional Codex-specific proxy file before executing the selected binary. Remote reload uses SSH and Linux `/proc`.
 
 ## Security
 

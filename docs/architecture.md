@@ -10,7 +10,23 @@ CodexHub is a desktop control plane for Codex App SSH-based remote development. 
 - `~/.codex/config.toml`
 - `~/.codex/skills/`
 
-Codex App remains the interactive coding surface. CodexHub may reload strictly identified Codex processes on the remote Linux host after profile apply, but it does not control the local ChatGPT/Codex App or touch its private state.
+Codex App remains the interactive coding surface. CodexHub may reload strictly identified Codex processes on the remote Linux host after profile or proxy changes. The local ChatGPT/Codex App retains control of its own connections and private state.
+
+## Per-host Codex proxy
+
+On Windows a second launch signals the existing window before opening storage or starting proxy workers. The activation event is scoped to the current Windows session and application identifier, so Dev and Stable can run side by side. A hidden tray window retains its tunnel handles.
+
+The Tauri runtime owns the proxy manager. Each host has an independent cancellation token and asynchronous gate. Four setup slots bound concurrent SSH work. SQLite retains versioned connection preferences and pending restores. Periodic UI updates read local snapshots. Only a manual **Refresh & adopt** on Windows initiates adoption, scoped to the checked hosts or the visible list when none are checked. Refresh can retry an ownership error without reopening a stopped or paused tunnel.
+
+For adoption, CodexHub verifies the known `start-tunnels.ps1` supervisor and its OpenSSH child. It binds the original Windows process handle after checking the PID, creation time and executable path. CodexHub backs up the script and excludes only the adopted aliases from its supervision. The live SSH process, port mapping, access rules and remote environment stay intact. Adoption requires no ChatGPT restart or remote service reload. After a disconnect, automatic reconnection rebuilds the same direct forward on the original fixed ports. **Pause** and **Stop** retain the adoption record and original configuration.
+
+New tunnels use per-host authentication. Credentials live in the system keyring, separated by app configuration directory and SSH identity. The SSH child binds a remote IPv4 loopback port to an ephemeral local relay. The remote process confirms the actual listening address and holds the channel open until stdin closes. The connection owns the stdin writer separately so waiting for SSH to exit leaves the forward open. The relay challenges unauthenticated CONNECT traffic, validates its per-host credential and constructs a new request to the upstream HTTP proxy. It limits destinations to approved DNS suffixes and port 443. A successful remote check must increment the same relay's connection counter before any proxy settings are installed.
+
+For authenticated tunnels, the runtime writer lock coordinates the launcher, profile environment and proxy transaction. Only the launcher reads `~/.codex-hub/proxy.env`. The shared shell file keeps any recognized legacy assignments as reversible comments. The transaction stages changes with restricted permissions, retains previous files under `~/.codex-hub/proxy-backup-*` and checks ownership before restoration. **Stop** can retry a failed restore without re-enabling the tunnel. A normal proxy change reloads only matching App services and preserves CLI sessions.
+
+**Detach** ends an adopted forward and retires its saved settings. The supervisor exclusion remains in place. Detaching never edits the remote environment, reloads Codex or creates a replacement. The next manual start uses automatic port selection, the authenticated relay and normal launcher preflight.
+
+Both types continue forwarding while CodexHub runs in the tray. A full application exit closes managed forwards. Startup recovery, including launch at login, respects each host's enabled, paused and restore preferences.
 
 The local platform layer owns OS-specific paths and command discovery. Windows keeps `%USERPROFILE%\.ssh\config`, while macOS and Linux use `~/.ssh/config`, `~/.ssh/id_ed25519`, `~/.codex/config.toml`, `~/.codex/skills`, and the Codex binary search order documented in `docs/macos-support.md` and `docs/linux-support.md`.
 

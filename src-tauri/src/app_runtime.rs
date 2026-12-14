@@ -1,8 +1,18 @@
 use crate::*;
 
+#[cfg(windows)]
+mod activation;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
+    // Activate the tray window before opening the task DB or competing for tunnel ownership.
+    #[cfg(windows)]
+    let Some(activation) = activation::reserve(&context.config().identifier)
+        .expect("Could not reserve the CodexHub activation event")
+    else {
+        return;
+    };
     // The identifier differs between dev and stable builds, so their startup entries stay isolated.
     let autostart_app_name = context.config().identifier.clone();
     tauri::Builder::default()
@@ -14,7 +24,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let paths = AppPaths::resolve(app.handle()).map_err(std::io::Error::other)?;
             let (task_store, task_storage_error) = match TaskStore::open(paths.database_path()) {
                 Ok(store) => (store, None),
@@ -44,6 +54,9 @@ pub fn run() {
             ));
             setup_window_chrome(app.handle())?;
             setup_app_tray(app.handle())?;
+            #[cfg(windows)]
+            activation.listen(app.handle().clone())?;
+            proxy::install(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -59,6 +72,11 @@ pub fn run() {
             save_settings,
             set_launch_at_login,
             detect_network_proxy,
+            detect_tunnel_proxy,
+            list_proxy_tunnels,
+            refresh_proxy_tunnels,
+            preview_proxy_tunnel,
+            set_proxy_tunnel,
             choose_close_button_behavior,
             get_ssh_status,
             generate_ed25519_key,
@@ -163,7 +181,7 @@ pub fn run() {
         .expect("error while building CodexHub")
         .run({
             // Window hide/minimize keeps Workspace sessions alive. Only a true
-            // application exit closes PTYs and SFTP subprocesses.
+            // application exit closes tunnels, PTYs and SFTP subprocesses.
             let shutdown_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
             move |app, event| {
                 if matches!(
@@ -171,6 +189,7 @@ pub fn run() {
                     tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
                 ) && !shutdown_once.swap(true, std::sync::atomic::Ordering::AcqRel)
                 {
+                    proxy::shutdown(app);
                     let state = app.state::<AppState>();
                     if let Ok(workspace) = state.workspace.as_ref() {
                         if let Err(error) = tauri::async_runtime::block_on(workspace.shutdown()) {
@@ -198,6 +217,9 @@ fn setup_app_tray(app: &AppHandle) -> tauri::Result<()> {
     let app_name = app_display_name(app);
     let menu = MenuBuilder::new(app)
         .text(TRAY_MENU_SHOW_ID, format!("Show {app_name}"))
+        .text("proxy-open", "代理 / Proxy")
+        .text("proxy-pause", "暂停代理 / Pause tunnels")
+        .text("proxy-resume", "恢复代理 / Resume tunnels")
         .separator()
         .text(TRAY_MENU_QUIT_ID, format!("Quit {app_name}"))
         .build()?;
@@ -207,6 +229,12 @@ fn setup_app_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             TRAY_MENU_SHOW_ID => show_main_window(app),
+            "proxy-open" => {
+                show_main_window(app);
+                let _ = app.emit("proxy-navigate", ());
+            }
+            "proxy-pause" => proxy::tray_action(app, true),
+            "proxy-resume" => proxy::tray_action(app, false),
             TRAY_MENU_QUIT_ID => app.exit(0),
             _ => {}
         })

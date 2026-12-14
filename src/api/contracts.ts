@@ -24,6 +24,10 @@ import type {
   ProfileDraft,
   ProfileImportExport,
   ProfilePatch,
+  ProxyAction,
+  ProxyOptions,
+  ProxyPreview,
+  ProxyStatus,
   RemoteCodexAction,
   RemoteCodexBatchHostPlan,
   RemoteCodexBatchResult,
@@ -75,6 +79,12 @@ export type CodexHubApi = {
   checkStableUpdate: () => Promise<AppUpdateStatus>;
   installStableUpdate: () => Promise<AppUpdateStatus>;
   detectNetworkProxy: () => Promise<NetworkProxyStatus>;
+  detectTunnelProxy: () => Promise<number | null>;
+  listProxyTunnels: () => Promise<ProxyStatus[]>;
+  refreshProxyTunnels: (hostIds: string[]) => Promise<ProxyStatus[]>;
+  previewProxyTunnel: (hostId: string, remotePort: number | null) => Promise<ProxyPreview>;
+  setProxyTunnel: (hostId: string, action: ProxyAction, options: ProxyOptions) => Promise<ProxyStatus>;
+  onProxyNavigate: (handler: () => void) => Promise<UnlistenFn>;
   getSettings: () => Promise<AppSettings>;
   saveSettings: (settings: AppSettings) => Promise<SettingsSaveResult>;
   setLaunchAtLogin: (enabled: boolean) => Promise<SettingsSaveResult>;

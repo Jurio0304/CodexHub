@@ -4,6 +4,10 @@ import { searchGlobalEntries } from "./globalSearch";
 import { createGlobalSearchCatalog } from "./globalSearchCatalog";
 
 describe("CodexHub global search catalog", () => {
+  test.each(["SSH tunnel", "反向转发", "隧道", "代理"])("maps %s to proxy tunnels", (query) => {
+    expect(searchGlobalEntries(query, createGlobalSearchCatalog(uiCopy.zh))[0]).toMatchObject({ section: "proxy" });
+  });
+
   test.each(["API", "API配置", "Provider", "接口", "密钥"])("maps %s to profiles", (query) => {
     expect(searchGlobalEntries(query, createGlobalSearchCatalog(uiCopy.zh))[0]).toMatchObject({ section: "profiles" });
   });

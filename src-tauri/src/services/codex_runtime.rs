@@ -503,13 +503,26 @@ case "$codexhub_runtime_lock_status" in
         codexhub_locked_current_dir=""
       else
         printf 'The locked Codex runtime floor could not be verified safely.\n' >&2
+        printf 'CODEXHUB_RUNTIME_WRITER_BLOCKED=floor-unverified\n'
         exit 75
       fi
     fi
     ;;
-  3) printf 'Another verified CodexHub runtime operation is active.\n' >&2; exit 75 ;;
-  2) printf 'The CodexHub runtime lock identity could not be verified safely.\n' >&2; exit 75 ;;
-  *) printf 'The CodexHub runtime lock could not be acquired.\n' >&2; exit 75 ;;
+  3)
+    printf 'Another verified CodexHub runtime operation is active.\n' >&2
+    printf 'CODEXHUB_RUNTIME_WRITER_BLOCKED=active\n'
+    exit 75
+    ;;
+  2)
+    printf 'The CodexHub runtime lock identity could not be verified safely.\n' >&2
+    printf 'CODEXHUB_RUNTIME_WRITER_BLOCKED=identity-unverified\n'
+    exit 75
+    ;;
+  *)
+    printf 'The CodexHub runtime lock could not be acquired.\n' >&2
+    printf 'CODEXHUB_RUNTIME_WRITER_BLOCKED=unavailable\n'
+    exit 75
+    ;;
 esac
 "###;
 
@@ -2039,6 +2052,34 @@ launcher_real=$(readlink -f "$launcher" 2>/dev/null || true)
 if [ -z "$target_real" ] || [ -z "$launcher_real" ] || [ "$target_real" = "$launcher_real" ]; then
   printf 'CodexHub launcher target identity is unsafe.\n' >&2
   exit 127
+fi
+# CodexHub scoped proxy v1
+# Keep the private proxy out of login shells. Parse data without evaluating shell code.
+proxy_file="$HOME/.codex-hub/proxy.env"
+if [ -e "$proxy_file" ] || [ -L "$proxy_file" ]; then
+  set +x
+  invalid_proxy() {
+    printf 'CodexHub proxy settings are unsafe. Reconnect from the Proxy page.\n' >&2
+    exit 126
+  }
+  [ -f "$proxy_file" ] && [ ! -L "$proxy_file" ] &&
+    [ "$(stat -c '%u:%a:%h' "$proxy_file" 2>/dev/null)" = "$(id -u):600:1" ] || invalid_proxy
+  {
+    IFS= read -r proxy_header && IFS= read -r proxy_url && IFS= read -r bypass || invalid_proxy
+    if IFS= read -r extra || [ -n "${extra:-}" ]; then invalid_proxy; fi
+  } <"$proxy_file" || invalid_proxy
+  case "$proxy_header" in '# CodexHub scoped proxy v1 '*) ;; *) invalid_proxy ;; esac
+  [ "$bypass" = 'NO_PROXY=localhost,127.0.0.1,::1' ] || invalid_proxy
+  proxy_secret=${proxy_url#HTTPS_PROXY=http://codexhub:}
+  proxy_secret=${proxy_secret%%@*}
+  proxy_port=${proxy_url##*:}
+  case "$proxy_secret" in *[!a-f0-9]*) invalid_proxy ;; esac
+  case "$proxy_port" in '' | 0* | *[!0-9]*) invalid_proxy ;; esac
+  [ "${#proxy_secret}" = 64 ] && [ "$proxy_port" -ge 1024 ] && [ "$proxy_port" -le 65535 ] &&
+    [ "$proxy_url" = "HTTPS_PROXY=http://codexhub:$proxy_secret@127.0.0.1:$proxy_port" ] || invalid_proxy
+  unset https_proxy no_proxy
+  export HTTPS_PROXY="${proxy_url#HTTPS_PROXY=}" NO_PROXY="${bypass#NO_PROXY=}"
+  unset proxy_secret proxy_url
 fi
 exec "$target" "$@"
 CODEXHUB_CODEX_LAUNCHER

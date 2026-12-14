@@ -17,7 +17,7 @@
   </p>
 
   <p>
-    <img alt="Release" src="https://img.shields.io/badge/release-v0.5.7-2563eb" />
+    <img alt="Release" src="https://img.shields.io/badge/release-v0.6.0-2563eb" />
     <img alt="License" src="https://img.shields.io/badge/license-MIT-16a34a" />
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20macOS%20%2B%20Linux-0078D4" />
     <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB" />
@@ -56,6 +56,7 @@ CodexHub 聚焦一个清晰场景：让 Windows、macOS 或 Linux 桌面上的 C
 - 只读导入本地 SSH config 中安全的 Host alias（Windows 为 `%USERPROFILE%\.ssh\config`，macOS/Linux 为 `~/.ssh/config`）。
 - 只写入 CodexHub 托管的 SSH config block，并在写入前备份。
 - 通过 `ssh <HostAlias> echo ok` 测试连接。
+- 在「代理」页按主机管理 Codex 隧道，查看连接状态和上下行流量，设置断线重连和启动恢复。
 - 一键测试按主机完成进度即时刷新状态，并与监控采样共用可配置的超时设置。
 - 探测远端 Linux 主机的系统、架构、shell、PATH、Codex CLI、`~/.codex/config.toml` 和 skills 数量。
 - 在远端用户目录安装或更新 `codex` 命令；应用 profile 时可安装同名托管启动器，用来加载受管 env 后再执行真实 Codex。
@@ -116,11 +117,11 @@ Linux 桌面应用需要：
 
 日常使用建议从本仓库的 Releases 页面下载最新 stable 构建。
 
-- Windows：下载并运行 `CodexHub_0.5.7_x64-setup.exe`。
-- macOS Apple Silicon：下载 `CodexHub_0.5.7_aarch64.dmg`，打开后将 `CodexHub.app` 移入 Applications。v0.5.7 macOS 资产仍为 unsigned/ad-hoc；首次打开时可能需要通过 Control-click > Open 或 Privacy & Security 手动允许。只信任从本仓库 Release 页面下载的文件。
+- Windows：下载并运行 `CodexHub_0.6.0_x64-setup.exe`。
+- macOS Apple Silicon：下载 `CodexHub_0.6.0_aarch64.dmg`，打开后将 `CodexHub.app` 移入 Applications。v0.6.0 macOS 资产仍为 unsigned/ad-hoc；首次打开时可能需要通过 Control-click > Open 或 Privacy & Security 手动允许。只信任从本仓库 Release 页面下载的文件。
 - `.app.tar.gz` 资产用于应用内更新；macOS 用户日常安装请使用 `.dmg`，不要手动解压 updater archive。
-- Linux Ubuntu/Debian x86_64：安装 `CodexHub_0.5.7_amd64.deb`。Linux 默认使用 macOS 风格界面，可在 Settings 切换；已验证的 Linux stable 构建会进入签名自动更新 feed。
-- Linux Ubuntu/Debian arm64：安装 `CodexHub_0.5.7_arm64.deb`。已验证的 Linux stable 构建会进入签名自动更新 feed。
+- Linux Ubuntu/Debian x86_64：安装 `CodexHub_0.6.0_amd64.deb`。Linux 默认使用 macOS 风格界面，可在 Settings 切换；已验证的 Linux stable 构建会进入签名自动更新 feed。
+- Linux Ubuntu/Debian arm64：安装 `CodexHub_0.6.0_arm64.deb`。已验证的 Linux stable 构建会进入签名自动更新 feed。
 - 如果 Settings 中检查更新失败，CodexHub 会弹出日志窗口，并把本次运行记录到 Tasks，方便后续回看。
 
 ## ⚡ 快速开始
@@ -158,6 +159,15 @@ Linux 桌面应用需要：
 - 本机存在符合条件的 loopback proxy 时，每台并发主机会建立独立的临时 SSH reverse tunnel 并优先经该代理运行官方 installer；隧道或网络失败后依次回退直连、mirror 和本地上传，且不在远端持久化代理配置。
 - 安装或更新方式成功后，对于身份已验证的 standalone runtime，CodexHub 会让托管 target 跟随 `~/.codex/packages/standalone/current` 选出的规范可执行文件：本地及当前官方 package release 使用 `bin/codex`，并允许官方 package 精确的 `codex -> bin/codex` 兼容链接；旧版官方布局仍可使用 `codex`。随后验证 target、托管启动器和登录 Shell 中的 `codex` 版本一致。每个写阶段都会获取绑定当前 UID、PID 和 starttime 的锁，入锁后重新读取运行时，并拒绝低于最高已验证版本下限的候选或写后状态。
 - 最终验证通过后，Install 和 Profile 应用仍只清理已有严格 marker 的旧托管版本；Update 会进一步接管所有可严格确认、版本低于新版本的 `releases/<entry>` 直接子目录，并把合格 release、启动器 capture 及已知残留 launcher/helper 链接移入 `~/.codex-hub/deletion-backups/update-<UTC>-<PID>/`。官方精确的 `codex -> bin/codex` 兼容链接按同一个规范 package 布局处理；两个独立可执行文件或非规范链接仍视为歧义。任务结果会报告安全的备份 ID；备份保留供人工检查，明确删除备份前不会释放占用空间。current/target、同版本或更高版本、非法 marker、竞态、正在使用及身份不明目录都会保留。所有清理均共用运行时锁、复核进程身份、要求同文件系统的禁止覆盖移动，并且不会覆盖已有备份。仅这个可恢复的 Update 分阶段备份流程允许忽略 `/proc/<pid>/exe` 不可读、但经双次稳定核验的当前用户 `sshd`、`(sd-pam)`、`sftp-server`、`fusermount3` 会话辅助进程；完整命令行严格为 `/usr/lib/systemd/systemd --user` 或 `/lib/systemd/systemd --user` 且无额外参数的用户管理器；以及 state=`Z`、cmdline 为空、`Threads: 1` 且仅含 leader TID 的僵尸进程。每次候选复核都必须与 PID/starttime/state/comm/完整 cmdline 初始快照一致，僵尸还要重复证明单线程，任务摘要会记录忽略数量。Install/Profile 仍保持严格，新出现、身份变化、未知、多线程僵尸或疑似 Codex 的进程仍会使清理延期。
+
+### 通过本机代理连接远端 Codex
+
+1. 打开「代理」，选择自动检测或手动填写本机 HTTP CONNECT 代理端口。此设置与全局网络偏好同步。
+2. 点击主机行的「诊断」，确认远端 Linux 主机支持 SSH 端口转发，具备 Python 3.6+、curl 和可用的 Codex 启动器。开启前核对端口，配置变更可能让远端 Codex 服务短暂重连。
+3. 新建隧道按主机独立认证，仅允许通过 443 端口访问 OpenAI、ChatGPT 及相关官方内容域名。代理变量由 Codex 启动器加载，子进程可能继承。请妥善保护同一远端账户下的文件。
+4. 点击主机名展开连接统计和恢复偏好。「暂停」保留远端配置，「关闭」恢复先前配置。若要在关闭窗口后继续转发，请选择「最小化到托盘」。
+
+Windows 上，勾选主机后点击「刷新并接管所选」可接管兼容脚本维护的旧隧道。未勾选时会处理当前可见的所有主机。接管保留原端口和访问范围，其他用户仍可能使用原代理。要切换到独立认证，请先「解除接管」，再手动开启新隧道。
 
 ### 使用 Workspace Terminal、Files、Split 与 Transfers
 

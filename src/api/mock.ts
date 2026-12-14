@@ -16,6 +16,7 @@ import type {
   ProfileDraft,
   ProfileImportExport,
   ProfilePatch,
+  ProxyStatus,
   RemoteCodexAction,
   RemoteCodexBatchHostPlan,
   RemoteCodexBatchResult,
@@ -66,6 +67,8 @@ const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 let mockProfiles = clone(fallbackProfiles);
 let mockHosts = clone(fallbackHosts);
+// Mock tunnel state is isolated in memory. It never starts SSH or changes login settings.
+const mockTunnels = new Map<string, ProxyStatus>();
 const mockProfileCredentialIds = new Set<string>();
 let mockSkillPacks = clone(fallbackSkillPacks);
 let mockTasks = clone(fallbackTasks);
@@ -1523,6 +1526,47 @@ export const mockApi: CodexHubApi = {
   checkStableUpdate: async () => fallbackAppUpdateStatus,
   installStableUpdate: async () => fallbackAppUpdateStatus,
   detectNetworkProxy: async () => fallbackNetworkProxyStatus,
+  detectTunnelProxy: async () => null,
+  onProxyNavigate: async () => () => {},
+  listProxyTunnels: async () => clone([...mockTunnels.values()]),
+  // Simulated inventories never inspect native processes or take over a real tunnel.
+  refreshProxyTunnels: async (_hostIds) => clone([...mockTunnels.values()]),
+  previewProxyTunnel: async (hostId, remotePort) => ({
+    managed: mockTunnels.get(hostId)?.enabled ?? false,
+    legacy: false,
+    legacyListening: false,
+    portAvailable: true,
+    launcherReady: true,
+    localPort: 7890,
+    remotePort: remotePort ?? 48123,
+    latencyMs: 24
+  }),
+  setProxyTunnel: async (hostId, action, options) => {
+    const last = mockTunnels.get(hostId);
+    if (action === "detach") {
+      if (!last?.adopted) throw new Error("Only an adopted tunnel can be detached.");
+      // A detached host has no saved tunnel. Its next manual start uses fresh defaults.
+      mockTunnels.delete(hostId);
+      return {
+        hostId, options: { remotePort: null, autoReconnect: true, restoreOnStartup: true },
+        remotePort: null, localPort: null, connections: 0, bytesUp: 0, bytesDown: 0,
+        phase: "off", enabled: false, adopted: false, legacy: false, needsReconnect: false,
+        latencyMs: null, retries: 0, retryInSecs: null, message: null
+      };
+    }
+    const phase = action === "save" ? last?.phase ?? "off" :
+      action === "stop" ? "off" : action === "pause" ? "paused" : "running";
+    const status: ProxyStatus = {
+      hostId, options, phase, enabled: phase !== "off",
+      localPort: phase === "running" ? 7890 : null,
+      remotePort: phase === "off" ? null : options.remotePort ?? 48123,
+      latencyMs: phase === "running" ? 24 : null,
+      connections: 0, bytesUp: 0, bytesDown: 0, retries: 0, retryInSecs: null,
+      message: null, legacy: false, needsReconnect: false
+    };
+    mockTunnels.set(hostId, clone(status));
+    return status;
+  },
   getSettings: async () => {
     const settings = normalizeSettings({ ...loadMockSettings(), launchAtLogin: false });
     saveMockSettings(settings);

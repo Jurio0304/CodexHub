@@ -100,6 +100,8 @@ import {
   normalizeMonitorGpuUser
 } from "./monitor/gpuUserColors";
 import type { MonitorGpuUserColorMap } from "./monitor/gpuUserColors";
+import { proxyCopy } from "./proxy/copy";
+import { useProxyTunnels } from "./proxy/useProxyTunnels";
 import "./components/design-system.css";
 import "./components/app-shell-integration.css";
 import {
@@ -111,7 +113,8 @@ import {
   type OperationOverallStatus,
   type OperationProgressCopy,
   type OperationProgressHost,
-  type OperationStepPresentation
+  operationStepPresentation,
+  runtimeWriterBlockSummary
 } from "./ui/OperationProgress";
 
 // Workspace pulls in the files and terminal controllers only after its
@@ -120,6 +123,7 @@ const WorkspacePage = lazy(async () => {
   const module = await import("./workspace/WorkspacePage");
   return { default: module.WorkspacePage };
 });
+const ProxyPage = lazy(() => import("./proxy/ProxyPage"));
 
 type SectionId = SearchSectionId;
 type NavIconId = SectionId;
@@ -386,6 +390,7 @@ const PlatformAppearanceContext = createContext<RuntimePlatform>("windows");
 const platformEmojiIcons = {
   dashboard: "🏠",
   hosts: "🖥️",
+  proxy: "🔗",
   files: "📁",
   transfers: "🔄",
   profiles: "🧾",
@@ -415,6 +420,7 @@ export const uiCopy = {
       { id: "terminal", label: "Terminal" },
       { id: "files", label: "Files" },
       { id: "transfers", label: "Transfers" },
+      { id: "proxy", label: "Proxy" },
       { id: "monitor", label: "Monitor" },
       { id: "profiles", label: "Profiles" },
       { id: "skills", label: "Skills" },
@@ -456,6 +462,11 @@ export const uiCopy = {
         title: "Skills",
         eyebrow: "Skill packs",
         body: "Review skill bundles that will sync to remote ~/.codex/skills/ directories."
+      },
+      proxy: {
+        title: "Proxy",
+        eyebrow: "SSH tunnels",
+        body: "Route remote Codex requests through this computer’s local proxy."
       },
       monitor: {
         title: "Monitor",
@@ -558,6 +569,7 @@ export const uiCopy = {
       noHostsBody: "Add the first SSH target to populate the host matrix.",
       noSkillPacks: "No skill packs"
     },
+    proxy: proxyCopy.en,
     monitor: {
       refreshNow: "Refresh now",
       refreshing: "Refreshing",
@@ -940,8 +952,12 @@ export const uiCopy = {
       noLogs: "No task log returned yet.",
       technicalDetails: "Technical details",
       hostSelector: "Host progress",
-      skippedSummary: "This step did not need to run.",
-      fallbackFailedSummary: "This method was unavailable; the next method will be tried.",
+      skippedSummary: "This step was skipped.",
+      fallbackFailedSummary: "This installation method failed. Expand its log for details.",
+      runtimeLockActiveSummary: "Another CodexHub runtime operation is active on this host. Installation stopped; wait for it to finish, then retry.",
+      runtimeLockIdentitySummary: "The remote installation lock owner could not be verified. Installation stopped; review the task log before retrying.",
+      runtimeLockUnavailableSummary: "The remote installation lock could not be acquired. Installation stopped; check the host environment before retrying.",
+      runtimeFloorUnverifiedSummary: "The remote runtime version state could not be verified. Installation stopped; review the task log before retrying.",
       historyStep: "Historical details",
       historyStepSummary: "Open this card to review the retained technical log.",
       unassignedStep: "Other diagnostics",
@@ -1108,6 +1124,12 @@ export const uiCopy = {
         "Delete skill": "Delete skill",
         "Check app update": "Check app update",
         "Install app update": "Install app update",
+        "Codex proxy · Start": "Start Codex proxy",
+        "Codex proxy · Restart": "Reconnect Codex proxy",
+        "Codex proxy · Pause": "Pause Codex proxy",
+        "Codex proxy · Stop": "Stop Codex proxy",
+        "Codex proxy · Save": "Save proxy preferences",
+        "Codex proxy · Detach": "Detach adopted tunnel",
         "Refresh latest Codex version": "Refresh latest Codex version",
         "Import cc-switch profiles": "Import cc-switch profiles",
         "Refresh discovered hosts": "Refresh discovered hosts",
@@ -1330,6 +1352,7 @@ export const uiCopy = {
       { id: "terminal", label: "终端" },
       { id: "files", label: "文件" },
       { id: "transfers", label: "传输" },
+      { id: "proxy", label: "代理" },
       { id: "monitor", label: "监控" },
       { id: "profiles", label: "配置" },
       { id: "skills", label: "技能" },
@@ -1371,6 +1394,11 @@ export const uiCopy = {
         title: "技能",
         eyebrow: "技能包",
         body: "查看未来会同步到远程 ~/.codex/skills/ 目录的技能包。"
+      },
+      proxy: {
+        title: "代理",
+        eyebrow: "SSH 隧道",
+        body: "通过本机代理转发远端 Codex 请求，按主机管理隧道。"
       },
       monitor: {
         title: "监控",
@@ -1473,6 +1501,7 @@ export const uiCopy = {
       noHostsBody: "添加第一个 SSH 目标后会填充主机矩阵。",
       noSkillPacks: "无技能包"
     },
+    proxy: proxyCopy.zh,
     monitor: {
       refreshNow: "立即刷新",
       refreshing: "刷新中",
@@ -1855,8 +1884,12 @@ export const uiCopy = {
       noLogs: "尚未返回任务日志。",
       technicalDetails: "技术详情",
       hostSelector: "主机进度",
-      skippedSummary: "当前步骤无需执行。",
-      fallbackFailedSummary: "当前方式不可用，将继续尝试下一种方式。",
+      skippedSummary: "当前步骤已跳过。",
+      fallbackFailedSummary: "当前安装方式失败，请展开日志查看原因。",
+      runtimeLockActiveSummary: "该主机已有 CodexHub 运行时操作占用安装锁，本次安装已停止。待其结束后重试。",
+      runtimeLockIdentitySummary: "远端安装锁的进程身份暂无法确认，本次安装已停止。请检查任务日志后重试。",
+      runtimeLockUnavailableSummary: "远端安装锁获取失败，本次安装已停止。请检查主机环境后重试。",
+      runtimeFloorUnverifiedSummary: "远端运行时版本状态校验未通过，本次安装已停止。请检查任务日志后重试。",
       historyStep: "历史详细日志",
       historyStepSummary: "展开卡片后查看保留的完整技术日志。",
       unassignedStep: "其他诊断信息",
@@ -2023,6 +2056,12 @@ export const uiCopy = {
         "Delete skill": "删除 Skill",
         "Check app update": "检查程序版本",
         "Install app update": "安装程序更新",
+        "Codex proxy · Start": "开启 Codex 代理",
+        "Codex proxy · Restart": "重连 Codex 代理",
+        "Codex proxy · Pause": "暂停 Codex 代理",
+        "Codex proxy · Stop": "关闭 Codex 代理",
+        "Codex proxy · Save": "保存代理设置",
+        "Codex proxy · Detach": "解除隧道接管",
         "Refresh latest Codex version": "刷新 Codex 最新版本",
         "Import cc-switch profiles": "导入 cc-switch 配置",
         "Refresh discovered hosts": "刷新已发现主机",
@@ -2344,6 +2383,8 @@ function AppTitleBar({
   const [title, setTitle] = useState("CodexHub");
 
   useEffect(() => {
+    // Mock pages run in a regular browser without native window metadata.
+    if (apiMode === "mock") return;
     let cancelled = false;
     getCurrentWindow().title()
       .then((windowTitle) => {
@@ -2765,6 +2806,13 @@ function WindowsIcon({ id }: { id: PlatformIconId }) {
           <path d="M10 14.2h4" />
         </>
       ) : null}
+      {id === "proxy" ? (
+        <>
+          <rect x="3" y="4" width="7" height="6" rx="1.5" />
+          <rect x="14" y="14" width="7" height="6" rx="1.5" />
+          <path d="M14 7h3.5v4m-7.5 6H6.5v-4M12 12h.01" />
+        </>
+      ) : null}
       {id === "monitor" ? (
         <>
           <path d="M4.5 18.5h15" />
@@ -2883,6 +2931,7 @@ function WindowsIcon({ id }: { id: PlatformIconId }) {
 function App() {
   const { notify, configure: configureFeedback } = useFeedback();
   const [activeSection, setActiveSection] = useState<SectionId>("dashboard");
+  const [proxyHostId, setProxyHostId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try { return window.localStorage.getItem("codexhub.sidebar-collapsed") === "true"; } catch { return false; }
   });
@@ -2987,6 +3036,7 @@ function App() {
   }, []);
 
   const selectSection = useCallback((section: SectionId) => {
+    setProxyHostId(null);
     if (section === "terminal" || section === "files" || section === "transfers") {
       selectWorkspaceMode(section);
       return;
@@ -3578,6 +3628,16 @@ function App() {
     };
   }, []);
 
+  const proxyState = useProxyTunnels({
+    visible: activeSection === "proxy",
+    enabled: !loading && !bootstrapError,
+    onNavigate: () => selectSection("proxy"),
+    onDisconnect: (hostId) => {
+      markSectionCompletionSignal("proxy", "error");
+      const host = hosts.find((item) => item.id === hostId);
+      if (host) setErrorNotice(copy.proxy.disconnected(personalInfoMasker.maskText(host.hostAlias)));
+    }
+  });
   const selectedCopy = copy.sections[activeSection];
   const onlineCount = hosts.filter((host) => host.status === "online").length;
   const appliedProfileCount = useMemo(
@@ -4754,6 +4814,10 @@ function App() {
             onDetectLocalSshHosts={handleDetectLocalSshHosts}
             onGenerateEd25519Key={handleGenerateEd25519Key}
             onManageCodex={handleRemoteCodexAction}
+            onOpenProxy={(hostId) => {
+              setProxyHostId(hostId);
+              setActiveSection("proxy");
+            }}
             onOpenAddHost={handleAddHost}
             onOpenSetupGuide={handleOpenSetupGuide}
             onTestAllSshHosts={() => handleTestAllSshHosts().catch((error) => {
@@ -4832,6 +4896,22 @@ function App() {
             onUpdateLibrarySkillAbout={handleUpdateLibrarySkillAbout}
             onViewTasks={() => setActiveSection("tasks")}
           />
+        );
+      case "proxy":
+        return (
+          <Suspense fallback={<section aria-busy="true">{copy.common.loading}</section>}>
+            <ProxyPage
+              copy={copy}
+              hosts={hosts}
+              focusHostId={proxyHostId}
+              tunnels={proxyState}
+              settings={settings}
+              settingsSaving={settingsSaving}
+              onSaveSettings={persistSettings}
+              onManualProxy={() => setNetworkProxyManualOpen(true)}
+              onHosts={() => selectSection("hosts")}
+            />
+          </Suspense>
         );
       case "monitor":
         return (
@@ -4960,7 +5040,7 @@ function App() {
     {
       id: "management",
       label: copy.common.managementNavigation,
-      items: (["hosts", "monitor", "profiles", "skills", "tasks"] as SectionId[]).map(makeSidebarItem)
+      items: (["hosts", "proxy", "monitor", "profiles", "skills", "tasks"] as SectionId[]).map(makeSidebarItem)
     }
   ];
   const globalSearchCatalog = useMemo<AppSearchEntry[]>(() => [
@@ -5205,6 +5285,7 @@ function App() {
       {networkProxyManualOpen ? (
         <NetworkProxyManualModal
           copy={copy}
+          tunnelOnly={activeSection === "proxy"}
           initialValue={settings.networkProxyUrl}
           onClose={() => setNetworkProxyManualOpen(false)}
           onSave={async (networkProxyUrl) => {
@@ -6863,6 +6944,7 @@ function HostsView({
   onDetectLocalSshHosts,
   onGenerateEd25519Key,
   onManageCodex,
+  onOpenProxy,
   onOpenAddHost,
   onOpenSetupGuide,
   onTestAllSshHosts,
@@ -6886,6 +6968,7 @@ function HostsView({
   onDetectLocalSshHosts: () => Promise<unknown>;
   onGenerateEd25519Key: () => Promise<unknown>;
   onManageCodex: (id: string, action: RemoteCodexAction) => void;
+  onOpenProxy: (hostId: string) => void;
   onOpenAddHost: () => void;
   onOpenSetupGuide: () => Promise<unknown>;
   onTestAllSshHosts: () => Promise<unknown>;
@@ -7073,7 +7156,7 @@ function HostsView({
         )}
       </section>
 
-      <HostDetailsPanel copy={copy} host={selectedHost} hosts={hosts} inventoryStatus={inventoryStatus} latestCodexVersion={latestCodexVersion} />
+      <HostDetailsPanel copy={copy} host={selectedHost} hosts={hosts} inventoryStatus={inventoryStatus} latestCodexVersion={latestCodexVersion} onOpenProxy={onOpenProxy} />
       {deleteHostAlias ? (
         <SimpleDeleteConfirmModal
           busy={deleteHostBusy}
@@ -7437,11 +7520,13 @@ function HostDetailsPanel({
   host,
   hosts,
   inventoryStatus,
+  onOpenProxy,
   latestCodexVersion
 }: {
   copy: UICopy;
   host: Host | null;
   hosts: Host[];
+  onOpenProxy: (hostId: string) => void;
   inventoryStatus: SkillInventoryStatus;
   latestCodexVersion: LatestCodexVersion | null;
 }) {
@@ -7459,6 +7544,7 @@ function HostDetailsPanel({
           <TitleWithIcon icon="hosts" level={2}>{copy.hosts.detailsTitle(personalInfo.maskText(host?.hostAlias ?? copy.hosts.unknown))}</TitleWithIcon>
         </div>
         <div className="calloutMeta largeStatus">
+          {host ? <button className="miniButton" type="button" onClick={() => onOpenProxy(host.id)}>{copy.proxy.manage}</button> : null}
           <HostStatusIndicator copy={copy} status={host?.status ?? "unknown"} />
         </div>
       </div>
@@ -9584,16 +9670,23 @@ function SkillDownloadModal({
 function NetworkProxyManualModal({
   copy,
   initialValue,
+  tunnelOnly,
   onClose,
   onSave
 }: {
   copy: UICopy;
   initialValue: string;
+  tunnelOnly: boolean;
   onClose: () => void;
   onSave: (proxyPort: string) => void;
 }) {
-  const [proxyPort, setProxyPort] = useState(initialValue.trim() || "7890");
-  const canSubmit = proxyPort.trim().length > 0;
+  const [proxyPort, setProxyPort] = useState(() => {
+    if (!tunnelOnly) return initialValue.trim() || "7890";
+    return /^(?:(?:http:\/\/)?(?:127\.0\.0\.1|localhost):)?(\d{1,5})\/?$/i.exec(initialValue.trim())?.[1] ?? "";
+  });
+  const canSubmit = tunnelOnly
+    ? /^\d{1,5}$/.test(proxyPort.trim()) && Number(proxyPort) > 0 && Number(proxyPort) <= 65535
+    : proxyPort.trim().length > 0;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -9613,11 +9706,12 @@ function NetworkProxyManualModal({
           onClose={onClose}
         />
         <form className="skillDownloadForm networkProxyManualForm" onSubmit={handleSubmit}>
+          {tunnelOnly && <p>{copy.proxy.manualHint}</p>}
           <label className="fieldGroup">
             <span>{copy.settings.networkProxyPort}</span>
             <input
               autoFocus
-              inputMode="text"
+              inputMode={tunnelOnly ? "numeric" : "text"}
               onChange={(event) => setProxyPort(event.target.value)}
               placeholder={copy.settings.networkProxyPortPlaceholder}
               required
@@ -10947,6 +11041,8 @@ function localizeTaskAction(action: string, copy: UICopy) {
 }
 
 function localizeTaskSummary(task: TaskRun, copy: UICopy) {
+  const writerBlock = runtimeWriterBlockSummary(copy.codexOperation, task.summary);
+  if (writerBlock) return writerBlock;
   if (copy.common.locale !== "zh-CN") return task.summary;
   const summaries = copy.tasks.summaryByStatus as Record<TaskStatus, (action: string) => string>;
   return summaries[task.status](localizeTaskAction(task.action, copy));
@@ -11410,23 +11506,6 @@ function operationProgressCopy(copy: UICopy): OperationProgressCopy {
       partial: copy.codexOperation.partial
     }
   };
-}
-
-function operationStepPresentation(copy: UICopy, step: TaskStep): OperationStepPresentation {
-  if (step.stepId === "legacy-history") {
-    return { title: copy.codexOperation.historyStep, summary: copy.codexOperation.historyStepSummary };
-  }
-  if (step.stepId === "unassigned-diagnostics") {
-    return { title: copy.codexOperation.unassignedStep, summary: copy.codexOperation.unassignedStepSummary };
-  }
-  const known = copy.codexOperation.steps[step.stepId];
-  const title = known?.[0] ?? step.stepId.replace(/[-_]+/g, " ");
-  let summary = known?.[1] ?? step.summary;
-  if (step.status === "skipped") summary = copy.codexOperation.skippedSummary;
-  if (step.status === "failed" && ["official-installer", "remote-native-mirror", "remote-npm-mirror", "local-upload"].includes(step.stepId)) {
-    summary = copy.codexOperation.fallbackFailedSummary;
-  }
-  return { title, summary };
 }
 
 function operationModalTitle(copy: UICopy, action: HostOperationKind, hostCount: number) {

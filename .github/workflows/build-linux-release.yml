@@ -6,7 +6,7 @@ on:
       tag:
         description: "Existing GitHub Release tag to use for optional deb asset upload."
         required: true
-        default: "v0.5.7"
+        default: "v0.6.0"
       upload_to_release:
         description: "Upload Linux deb assets and merged SHA256SUMS.txt to the existing GitHub Release."
         required: true
@@ -36,10 +36,10 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Setup pnpm
-        run: npm install -g pnpm
+        run: npm install -g pnpm@11
 
       - name: Install Linux system dependencies
         run: |
@@ -172,10 +172,10 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Setup pnpm
-        run: npm install -g pnpm
+        run: npm install -g pnpm@11
 
       - name: Resolve release metadata
         id: meta

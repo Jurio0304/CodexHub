@@ -50,7 +50,7 @@ test("Workspace does not auto-select a host and keeps Home standalone before Wor
   expect(appSource).toContain('return hosts.some((host) => host.hostAlias === current) ? current : "";');
   expect(appSource).toContain('items: [makeSidebarItem("dashboard")]');
   expect(appSource).toContain('items: (["terminal", "files", "transfers"] as SectionId[]).map(makeSidebarItem)');
-  expect(appSource).toContain('items: (["hosts", "monitor", "profiles", "skills", "tasks"] as SectionId[]).map(makeSidebarItem)');
+  expect(appSource).toContain('items: (["hosts", "proxy", "monitor", "profiles", "skills", "tasks"] as SectionId[]).map(makeSidebarItem)');
 });
 
 test("terminal chrome uses a single tab alias, exposes factual status, and keeps Split Files-first", () => {

@@ -3,6 +3,7 @@ import type { GlobalSearchEntry } from "./globalSearch";
 export type SearchSectionId =
   | "dashboard"
   | "hosts"
+  | "proxy"
   | "terminal"
   | "files"
   | "transfers"
@@ -79,6 +80,7 @@ export const globalSearchAliasesCopy = {
   sections: {
     dashboard: ["home", "dashboard", "overview", "主页", "首页", "概览"],
     hosts: ["host", "hosts", "server", "servers", "ssh", "主机", "服务器"],
+    proxy: ["proxy", "ssh tunnel", "forwarding", "reconnect", "代理", "隧道", "反向转发", "自动重连"],
     terminal: ["terminal", "shell", "console", "command", "ssh terminal", "终端", "命令", "控制台"],
     files: ["file", "files", "sftp", "folder", "directory", "文件", "文件夹", "目录"],
     transfers: ["transfer", "transfers", "upload", "download", "queue", "传输", "上传", "下载", "队列"],

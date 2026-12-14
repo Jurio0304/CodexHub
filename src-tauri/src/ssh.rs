@@ -139,7 +139,7 @@ impl ReverseProxyTunnel {
         })
     }
 
-    fn remote_forward_spec(&self) -> String {
+    pub(crate) fn remote_forward_spec(&self) -> String {
         format!(
             "127.0.0.1:{}:127.0.0.1:{}",
             self.remote_port, self.local_port

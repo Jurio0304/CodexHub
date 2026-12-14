@@ -1,0 +1,332 @@
+.proxyPage {
+  --proxy-inset: 18px;
+  --proxy-rule: color-mix(in srgb, var(--border) 65%, transparent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: var(--app-content-max);
+  gap: 16px;
+  margin: 0 auto;
+  font-size: .875rem;
+}
+.proxyPage h2 { margin: 0; font-size: 1.04rem; }
+.proxyPage p, .proxyCheckInfo {
+  color: var(--text-muted);
+  margin: 0;
+  font-size: .82rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.proxyGroup, .proxyHeading, .proxyOption, .proxyCheckInfo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px;
+}
+.proxyHeading, .proxyOption { gap: 12px; justify-content: space-between; }
+.proxyLocal, .proxyPanel { container-type: inline-size; }
+.proxyPage .panel { padding: 0; border-radius: var(--ch-radius-lg); box-shadow: var(--ch-shadow-sm); }
+.proxyGlyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.proxyPage .proxyIconButton[data-size="sm"] {
+  width: 30px;
+  min-height: 30px;
+  padding: 0;
+  gap: 0;
+  border-radius: var(--ch-radius-sm);
+  color: var(--text-muted);
+}
+.proxyIconButton .ch-action-button__icon > svg { width: 17px; height: 17px; }
+.proxyPage .proxyIconButton:hover:not(:disabled),
+.proxyPage .proxyIconButton[aria-expanded="true"] {
+  color: var(--ch-accent-strong);
+  background: var(--ch-accent-soft);
+  border-color: transparent;
+  box-shadow: none;
+}
+.proxyPage .pillToggle {
+  width: 36px;
+  height: 21px;
+  padding: 2px;
+  flex: none;
+  border-color: transparent;
+}
+.proxyPage .pillToggleThumb { width: 15px; height: 15px; background: #fff; }
+.proxyPage .pillToggle[data-enabled="true"] { background: var(--ch-success); }
+.proxyPage .pillToggle[data-enabled="true"] .pillToggleThumb { transform: translateX(15px); }
+
+/* Endpoint, proxy mode and startup preferences share the same compact toolbar. */
+.proxyLocalSettings {
+  display: grid;
+  grid-template-columns: auto minmax(160px, 1fr) auto auto;
+  align-items: center;
+  gap: clamp(12px, 2.5cqi, 32px);
+  padding: 15px var(--proxy-inset);
+}
+.proxyEndpoint, .proxyStartup, .proxyClose, .proxyEndpointValue {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.proxyLocalIcon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--ch-radius-md);
+  background: var(--ch-accent-soft);
+  color: var(--ch-accent);
+}
+.proxyLocalIcon svg { width: 22px; height: 22px; }
+.proxyEndpoint h2 { font-size: .93rem; }
+.proxyEndpointValue { margin-top: 3px; gap: 6px; color: var(--text-muted); font-size: .8rem; }
+.proxyEndpointValue[data-ready="true"] { font: .85rem var(--font-mono); }
+.proxyEndpointValue[data-ready="true"]::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: var(--ch-success);
+  border-radius: 50%;
+}
+.proxyLocal .segmentedControl { margin: 0; width: min(100%, 320px); min-width: 0; font-size: .82rem; border-radius: 9px; }
+.proxyLocal .segmentedControl button { padding: 5px 3px; font-weight: 550; }
+.proxyLocal .segmentedControl button[data-active="true"] { color: var(--ch-accent-strong); font-weight: 700; }
+.proxyStartup, .proxyClose { font-size: .84rem; white-space: nowrap; }
+.proxyStartup { padding-left: clamp(14px, 2.5cqi, 30px); min-height: 32px; border-left: 1px solid var(--border); }
+.proxyClose { position: relative; justify-self: end; }
+.proxyClose select {
+  appearance: none;
+  background: var(--surface-solid);
+  border: 1px solid var(--border);
+  border-radius: var(--ch-radius-sm);
+  font: inherit;
+  color: var(--text);
+  padding: 6px 28px 6px 10px;
+  min-height: 34px;
+  cursor: pointer;
+}
+.proxyClose svg { position: absolute; right: 8px; transform: rotate(90deg); color: var(--text-muted); pointer-events: none; }
+.proxyLocal > p { margin: 0 var(--proxy-inset) 12px; }
+.proxyHeading { padding: 15px var(--proxy-inset); }
+.proxyConnected {
+  padding: 4px 9px;
+  font-size: .8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border-radius: 20px;
+}
+.proxyConnected[data-online="true"] { background: color-mix(in srgb, var(--ch-success) 10%, transparent); color: var(--action-detect); }
+.proxyHeading .proxyIconButton { margin-left: -5px; }
+.proxyTools { flex-wrap: nowrap; }
+.proxyTools .ch-search-box { width: clamp(155px, 24cqi, 260px); height: 34px; font-size: .82rem; gap: 5px; box-shadow: none; }
+.proxyTools .ch-action-button { flex: none; white-space: nowrap; min-height: 34px; font-size: .82rem; }
+.proxyGuide, .proxyPanel > p { margin: 0 var(--proxy-inset) 14px; }
+.proxyGuide { padding: 12px 15px; border-radius: var(--ch-radius-sm); background: var(--surface-muted); }
+.proxyGuide p + p { margin-top: 6px; }
+.proxyGuide strong { color: var(--text); margin-right: 6px; }
+.proxyPage .proxyNotice { color: var(--green); }
+.proxyPage .proxyWarning { color: var(--yellow); }
+.proxyPage .proxyIssue { color: var(--red); }
+.proxyPage input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--ch-accent);
+  flex: none;
+  cursor: pointer;
+}
+
+/* Header and rows always share tracks. Only expanded details or warnings add height. */
+.proxyRow {
+  display: grid;
+  grid-template-columns: minmax(110px, 1.5fr) minmax(48px, .62fr) minmax(92px, 1.25fr) minmax(106px, 1.32fr)
+                         repeat(2, minmax(80px, 1fr)) 124px;
+  align-items: center;
+  column-gap: clamp(6px, 1.1cqi, 18px);
+  padding: 0 var(--proxy-inset);
+  min-height: 53px;
+  font-variant-numeric: tabular-nums;
+}
+.proxyRowHeader {
+  min-height: 38px;
+  border-block: 1px solid var(--proxy-rule);
+  background: color-mix(in srgb, var(--ch-accent) 3%, var(--surface-muted));
+  color: var(--text-muted);
+  font-size: .81rem;
+  font-weight: 600;
+}
+.proxyRowHeader label { flex-wrap: nowrap; gap: 12px; }
+.proxyRowHeader > :last-child { text-align: right; padding-right: 9px; }
+.proxyHost { transition: background 120ms ease; }
+.proxyHost:last-child { border-radius: 0 0 var(--ch-radius-lg) var(--ch-radius-lg); }
+.proxyHost + .proxyHost { border-top: 1px solid var(--proxy-rule); }
+.proxyHost[data-phase="running"] { background: color-mix(in srgb, var(--ch-success) 4%, transparent); }
+.proxyHost:hover { background: color-mix(in srgb, var(--ch-accent) 4%, transparent); }
+.proxyHost[data-selected="true"], .proxyBatch { background: var(--ch-accent-soft); }
+.proxyHost > p, .proxyAdoption { padding: 0 var(--proxy-inset) 10px calc(var(--proxy-inset) + 24px); }
+.proxyAdoption p { flex: 1 1 260px; }
+.proxyAdoption > button { flex: none; }
+.proxyBatch { padding: 9px var(--proxy-inset); color: var(--ch-accent-strong); }
+.proxyBatch > :last-child { margin-left: auto; }
+.proxyIdentity, .proxyIdentity button, .proxyToggle, .proxyPhase, .proxyAmount, .proxyRowButtons {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.proxyIdentity { gap: 8px; }
+.proxyIdentity button {
+  gap: 5px;
+  padding: 6px 0;
+  border: none;
+  border-radius: 4px;
+  color: var(--text);
+  background: none;
+  font: inherit;
+}
+.proxyIdentity .proxyGlyph { width: 14px; height: 14px; color: var(--text-faint); transition: transform 150ms ease; }
+.proxyIdentity button[aria-expanded="true"] .proxyGlyph { transform: rotate(90deg); }
+.proxyIdentity button:hover, .proxyIdentity button:hover svg { color: var(--ch-accent); }
+.proxyIdentity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proxyToggle { justify-content: center; }
+.proxyPhase { gap: 6px; }
+.proxyPhase .ch-status-badge {
+  padding: 0 0 0 2px;
+  border: none;
+  font-size: .83rem;
+  font-weight: 550;
+  background: transparent;
+  gap: 8px;
+}
+.proxyPhase .ch-status-badge[data-tone="success"] { --ch-status-color: var(--action-detect); }
+.proxyPhase .ch-status-badge[data-tone="neutral"] .ch-status-badge__dot { background: var(--text-faint); box-shadow: none; }
+.proxyPhase > span[title] { font-size: .77rem; color: var(--text-muted); white-space: nowrap; }
+.proxyHost .proxyRoute { font: .9rem var(--font-mono); white-space: nowrap; }
+.proxyHost .proxyRoute[data-auto="true"] { font: .83rem var(--font-ui); color: var(--text-muted); }
+.proxyAmount { justify-content: center; white-space: nowrap; gap: 3px; }
+.proxyUp { color: var(--action-test); }
+.proxyDown { color: var(--action-detect); }
+.proxyRowHeader .proxyAmount svg { width: 15px; height: 15px; stroke-width: 2.2; }
+.proxyHost .proxyAmount { font-size: .81rem; font-weight: 600; }
+.proxyHost .proxyAmount svg { display: none; }
+.proxyAmount[data-idle="true"] { color: var(--text-faint); font-weight: 400; }
+.proxyUnavailable { grid-column: span 2; text-align: center; color: var(--text-muted); font-size: .8rem; }
+.proxyRowButtons { justify-content: flex-end; gap: 1px; }
+.proxyRowButtons button:not(.proxyIconButton) { line-height: 1.25; }
+.proxyDetails {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin: 0;
+  padding: 0 var(--proxy-inset) 14px calc(var(--proxy-inset) + 24px);
+  font-size: .83rem;
+}
+.proxyDetails div { display: flex; gap: 6px; }
+.proxyDetails dt { color: var(--text-muted); }
+.proxyDetails dd { font-weight: 600; }
+.proxyEmpty { display: grid; justify-items: center; gap: 14px; padding: 36px 10px; color: var(--text-muted); }
+
+.proxyDialog { font-size: .86rem; }
+.proxyDialog p { color: var(--text-muted); font-size: .82rem; margin: 0; line-height: 1.55; }
+.proxyDialog .proxyIssue { color: var(--red); }
+.proxyDialog .proxyWarning { color: var(--yellow); }
+.proxyBackdrop { z-index: 150; }
+.proxyDialog { grid-template-columns: minmax(0, 1fr); }
+.proxyDialog h2 { overflow-wrap: anywhere; }
+.proxyDialog .segmentedControl,
+.proxyDialog .fieldGroup > input {
+  width: min(260px, 100%);
+  justify-self: end;
+}
+.proxyDialog .modalActions { flex-wrap: wrap; }
+.proxyDialog .modalActions small { color: var(--text-muted); margin-right: auto; }
+.proxyPreviewRows { display: grid; max-height: 42vh; overflow: auto; gap: 8px; }
+.proxyPreviewRow { display: grid; justify-items: start; gap: 7px; padding: 12px; border-radius: var(--radius-md); background: var(--surface-muted); overflow-wrap: anywhere; }
+.proxyCheckInfo { gap: 4px 18px; }
+
+.proxyTrafficTitle { display: none; }
+@container (max-width: 960px) {
+  .proxyPhase { flex-direction: column; align-items: flex-start; gap: 0; }
+  .proxyPhase > span[title] { padding-left: 17px; }
+  .proxyLocalSettings { gap: 12px; }
+  .proxyStartup, .proxyClose { gap: 7px; }
+  .proxyLocalSettings:lang(en) .proxyClose > span { display: none; }
+}
+@container (max-width: 830px) {
+  .proxyLocalSettings:lang(en) { grid-template-columns: auto minmax(0, 1fr); }
+  .proxyLocalSettings:lang(en) .proxyStartup { padding-left: 0; border: 0; }
+  .proxyLocalSettings:lang(en) .proxyClose > span { display: inline; }
+  .proxyLocalSettings:lang(en) .segmentedControl { justify-self: end; }
+}
+@container (max-width: 750px) {
+  .proxyLocalSettings:not(:lang(en)) .proxyClose > span { display: none; }
+}
+@container (max-width: 720px) {
+  .proxyLocalSettings { grid-template-columns: auto minmax(0, 1fr); }
+  .proxyLocalSettings .segmentedControl { justify-self: end; }
+  .proxyStartup { padding-left: 0; border: 0; }
+  .proxyLocalSettings:not(:lang(en)) .proxyClose > span { display: inline; }
+  .proxyRow { --proxy-inset: 12px; grid-template-columns: minmax(90px, 1fr) 44px 85px 103px repeat(2, 72px) 114px; column-gap: 5px; }
+  .proxyRowButtons .proxyIconButton[data-size="sm"] { width: 27px; }
+}
+
+/* Keep the narrow desktop layout tabular, stacking only the traffic and actions. */
+@container (min-width: 520px) and (max-width: 660px) {
+  .proxyRow { grid-template-columns: minmax(92px, 1fr) 44px 80px 100px 88px 60px; }
+  .proxyRowHeader .proxyAmount { display: none; }
+  .proxyTrafficTitle { display: block; text-align: center; }
+  .proxyHost .proxyRow { grid-template-rows: repeat(2, minmax(26px, auto)); padding-block: 3px; }
+  .proxyHost .proxyRow > :not(.proxyAmount) { grid-row: 1 / 3; }
+  .proxyHost .proxyAmount { grid-column: 5; justify-content: flex-start; font-size: .77rem; }
+  .proxyHost .proxyUp { grid-row: 1; align-self: end; }
+  .proxyHost .proxyDown { grid-row: 2; align-self: start; }
+  .proxyHost .proxyAmount svg { display: block; width: 14px; }
+  .proxyHost .proxyUp[data-idle="true"] { grid-row: 1 / 3; align-self: center; justify-content: center; }
+  .proxyHost .proxyDown[data-idle="true"], .proxyUp[data-idle="true"] .proxyGlyph { display: none; }
+  .proxyUnavailable { grid-column: 5; }
+  .proxyRowButtons { grid-column: 6; flex-wrap: wrap; }
+  .proxyRowButtons .proxyIconButton[data-size="sm"] { min-height: 26px; }
+  .proxyRowButtons button:not(.proxyIconButton) { padding: 4px 2px; overflow-wrap: anywhere; }
+}
+@container (max-width: 660px) {
+  .proxyHeading { gap: 10px; }
+  .proxyTools { flex: 1 1 270px; }
+  .proxyTools .ch-search-box { flex: 1 1 140px; }
+  .proxyHost > p, .proxyAdoption, .proxyDetails { padding-left: var(--proxy-inset); }
+}
+@container (max-width: 519px) {
+  .proxyLocalSettings, .proxyLocalSettings:lang(en) { grid-template-columns: minmax(0, 1fr); }
+  .proxyLocalSettings .segmentedControl { width: 100%; }
+  .proxyEndpoint .proxyIconButton { margin-left: auto; }
+  .proxyClose, .proxyStartup { justify-self: stretch; justify-content: space-between; }
+  .proxyTools { flex-wrap: wrap; }
+  .proxyRow { grid-template-columns: minmax(0, 1fr) 88px 55px; gap: 6px; }
+  .proxyRowHeader > span:not(.proxyToggle, .proxyStatusTitle) { display: none; }
+  .proxyToggle { grid-area: 1 / 3; }
+  .proxyStatusTitle, .proxyPhase { grid-area: 1 / 2; }
+  .proxyHost .proxyRow { padding-block: 10px; }
+  .proxyHost .proxyRoute { grid-area: 2 / 1; }
+  .proxyHost .proxyAmount { justify-content: flex-start; }
+  .proxyHost .proxyUp { grid-area: 2 / 2 / 3 / 4; }
+  .proxyHost .proxyDown { grid-area: 3 / 2 / 4 / 4; }
+  .proxyHost .proxyAmount svg { display: block; }
+  .proxyHost .proxyAmount[data-idle="true"] { display: none; }
+  .proxyUnavailable { grid-area: 2 / 2 / 3 / 4; text-align: left; }
+  .proxyRowButtons { grid-area: 3 / 1; justify-content: flex-start; flex-wrap: wrap; }
+}
+@container (max-width: 325px) {
+  .proxyRow { --proxy-inset: 10px; grid-template-columns: minmax(0, 1fr) 72px 38px; }
+  .proxyRowButtons { grid-column: 1 / -1; grid-row: 4; }
+  .proxyHost .proxyRoute { grid-column: 1 / -1; }
+  .proxyHost .proxyUp { grid-area: 3 / 1; }
+}

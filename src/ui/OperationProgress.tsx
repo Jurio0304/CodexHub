@@ -45,6 +45,50 @@ export type OperationStepPresentation = {
   summary: string;
 };
 
+export type OperationStepCopy = {
+  historyStep: string;
+  historyStepSummary: string;
+  unassignedStep: string;
+  unassignedStepSummary: string;
+  skippedSummary: string;
+  fallbackFailedSummary: string;
+  runtimeLockActiveSummary: string;
+  runtimeLockIdentitySummary: string;
+  runtimeLockUnavailableSummary: string;
+  runtimeFloorUnverifiedSummary: string;
+  steps: Record<string, readonly [string, string]>;
+};
+
+export function runtimeWriterBlockSummary(copy: OperationStepCopy, summary: string): string | undefined {
+  // Keep the writer rejection visible in both live progress and retained task history.
+  const reasons: readonly (readonly [string, string])[] = [
+    ["Another verified CodexHub runtime operation is active.", copy.runtimeLockActiveSummary],
+    ["The CodexHub runtime lock identity could not be verified safely.", copy.runtimeLockIdentitySummary],
+    ["The CodexHub runtime lock could not be acquired.", copy.runtimeLockUnavailableSummary],
+    ["The locked Codex runtime floor could not be verified safely.", copy.runtimeFloorUnverifiedSummary]
+  ];
+  return reasons.find(([message]) => summary.includes(message))?.[1];
+}
+
+export function operationStepPresentation(copy: { codexOperation: OperationStepCopy }, step: TaskStep): OperationStepPresentation {
+  if (step.stepId === "legacy-history") {
+    return { title: copy.codexOperation.historyStep, summary: copy.codexOperation.historyStepSummary };
+  }
+  if (step.stepId === "unassigned-diagnostics") {
+    return { title: copy.codexOperation.unassignedStep, summary: copy.codexOperation.unassignedStepSummary };
+  }
+  const known = copy.codexOperation.steps[step.stepId];
+  const title = known?.[0] ?? step.stepId.replace(/[-_]+/g, " ");
+  const writerBlock = runtimeWriterBlockSummary(copy.codexOperation, step.summary);
+  if (writerBlock) return { title, summary: writerBlock };
+  let summary = known?.[1] ?? step.summary;
+  if (step.status === "skipped") summary = copy.codexOperation.skippedSummary;
+  if (step.status === "failed" && ["official-installer", "remote-native-mirror", "remote-npm-mirror", "local-upload"].includes(step.stepId)) {
+    summary = copy.codexOperation.fallbackFailedSummary;
+  }
+  return { title, summary };
+}
+
 export function operationHostStatusFromSteps(
   operation: HostOperationKind,
   steps: TaskStep[]

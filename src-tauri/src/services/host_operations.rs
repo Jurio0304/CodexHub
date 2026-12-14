@@ -216,8 +216,68 @@ fn next_installation_method(attempt_outcomes: &[bool]) -> Option<usize> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeWriterBlock {
+    Active,
+    IdentityUnverified,
+    Unavailable,
+    FloorUnverified,
+}
+
+impl RuntimeWriterBlock {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Active => "Another verified CodexHub runtime operation is active.",
+            Self::IdentityUnverified => {
+                "The CodexHub runtime lock identity could not be verified safely."
+            }
+            Self::Unavailable => "The CodexHub runtime lock could not be acquired.",
+            Self::FloorUnverified => "The locked Codex runtime floor could not be verified safely.",
+        }
+    }
+
+    fn summary(self) -> String {
+        let guidance = if self == Self::Active {
+            "Wait for the active operation to finish, then retry."
+        } else {
+            "Review the task log and host environment before retrying."
+        };
+        format!(
+            "{} Installation stopped; remaining installation methods and runtime reconciliation were skipped. {guidance}",
+            self.message()
+        )
+    }
+}
+
+fn runtime_writer_block(output: &ssh::SshCommandOutput) -> Option<RuntimeWriterBlock> {
+    if output.exit_code != Some(75) || output.timed_out {
+        return None;
+    }
+    // Shared writer rejections apply to every route, so switching mirrors cannot help.
+    match marker_value(&output.stdout, "CODEXHUB_RUNTIME_WRITER_BLOCKED").as_deref() {
+        Some("active") => Some(RuntimeWriterBlock::Active),
+        Some("identity-unverified") => Some(RuntimeWriterBlock::IdentityUnverified),
+        Some("unavailable") => Some(RuntimeWriterBlock::Unavailable),
+        Some("floor-unverified") => Some(RuntimeWriterBlock::FloorUnverified),
+        Some(_) => None,
+        None => [
+            RuntimeWriterBlock::Active,
+            RuntimeWriterBlock::IdentityUnverified,
+            RuntimeWriterBlock::Unavailable,
+            RuntimeWriterBlock::FloorUnverified,
+        ]
+        .into_iter()
+        .find(|reason| {
+            output
+                .stderr
+                .lines()
+                .any(|line| line.trim() == reason.message())
+        }),
+    }
+}
+
 fn official_installer_network_failure(output: &ssh::SshCommandOutput) -> bool {
-    if output.success() {
+    if output.success() || runtime_writer_block(output).is_some() {
         return false;
     }
     if output.timed_out {
@@ -3006,6 +3066,7 @@ fn run_remote_manage_codex_with_process_gate(
     });
     let mut successful_install = None;
     let mut installation_failure_summary = None;
+    let mut writer_blocked = None;
     let mut attempt_outcomes = Vec::new();
     while let Some(method_index) = next_installation_method(&attempt_outcomes) {
         let step_id = method_steps[method_index];
@@ -3126,6 +3187,28 @@ fn run_remote_manage_codex_with_process_gate(
             );
         }
         persist_step_logs(&host_progress, step_id, &mut logs[method_log_start..])?;
+        if let Some(reason) = runtime_writer_block(&output) {
+            let summary = reason.summary();
+            installation_failure_summary = Some(summary.clone());
+            writer_blocked = Some(reason);
+            persist_and_emit_step(
+                &host_progress,
+                step_id,
+                TaskStepStatus::Failed,
+                &summary,
+                None,
+            )?;
+            for skipped in method_steps.iter().skip(method_index + 1) {
+                persist_and_emit_step(
+                    &host_progress,
+                    skipped,
+                    TaskStepStatus::Skipped,
+                    &summary,
+                    None,
+                )?;
+            }
+            break;
+        }
         if method_succeeded {
             let method = marker_value(&output.stdout, "CODEXHUB_INSTALL_METHOD")
                 .filter(|value| value != "failed")
@@ -3149,6 +3232,11 @@ fn run_remote_manage_codex_with_process_gate(
             }
             continue;
         }
+        let failure_guidance = if method_index + 1 < method_steps.len() {
+            "Trying the next method."
+        } else {
+            "Review the task log for details."
+        };
         persist_and_emit_step(
             &host_progress,
             step_id,
@@ -3156,19 +3244,19 @@ fn run_remote_manage_codex_with_process_gate(
             validation_failure
                 .map(|error| {
                     format!(
-                        "The method ran, but candidate validation failed: {}. Trying the next method.",
+                        "The method ran, but candidate validation failed: {}. {failure_guidance}",
                         redact_error_text(&error)
                     )
                 })
-                .unwrap_or_else(|| {
-                    "This installation method failed; trying the next method.".into()
-                }),
+                .unwrap_or_else(|| format!("This installation method failed. {failure_guidance}")),
             None,
         )?;
     }
     let install_method = successful_install.clone();
     let has_runtime_recovery_floor = before_version.is_some() || strict_current_runtime.is_some();
-    let should_reconcile_runtime = successful_install.is_some() || has_runtime_recovery_floor;
+    // A rejected writer must not start a recovery writer against another operation.
+    let should_reconcile_runtime =
+        writer_blocked.is_none() && (successful_install.is_some() || has_runtime_recovery_floor);
 
     let runtime_reconcile_result = if should_reconcile_runtime {
         persist_and_emit_step(
@@ -3253,7 +3341,9 @@ fn run_remote_manage_codex_with_process_gate(
             &host_progress,
             "runtime-reconcile",
             TaskStepStatus::Skipped,
-            "Not run because no installation method produced a verified candidate and no pre-maintenance runtime floor was available.",
+            writer_blocked.map(RuntimeWriterBlock::summary).unwrap_or_else(|| {
+                "Not run because no installation method produced a verified candidate and no pre-maintenance runtime floor was available.".into()
+            }),
             None,
         )?;
         None
@@ -3322,6 +3412,8 @@ fn run_remote_manage_codex_with_process_gate(
             &version_label,
             current_command_available,
         )
+    } else if let Some(reason) = writer_blocked {
+        format!("{action_label} stopped on {alias}: {}", reason.summary())
     } else if successful_install.is_none() {
         format!(
             "{action_label} failed on {alias}: no installation method produced a verifiable Codex candidate. Last failure: {}",
@@ -3433,7 +3525,9 @@ fn run_remote_manage_codex_with_process_gate(
             &host_progress,
             "release-cleanup",
             TaskStepStatus::Skipped,
-            "Not run because final runtime verification failed.",
+            writer_blocked
+                .map(RuntimeWriterBlock::summary)
+                .unwrap_or_else(|| "Not run because final runtime verification failed.".into()),
             None,
         )?;
         true
@@ -4027,6 +4121,9 @@ pub(crate) fn run_official_codex_installer(
                 progress,
             );
             if output.success() {
+                return output;
+            }
+            if runtime_writer_block(&output).is_some() {
                 return output;
             }
             if !remote_forward_setup_failure(&output)
@@ -5370,6 +5467,57 @@ mod host_operation_tests {
             "ssh: connect to host timed out",
             false,
         )));
+    }
+
+    #[test]
+    fn runtime_writer_rejections_require_the_shared_failure_status() {
+        for (marker, reason) in [
+            ("active", RuntimeWriterBlock::Active),
+            (
+                "identity-unverified",
+                RuntimeWriterBlock::IdentityUnverified,
+            ),
+            ("unavailable", RuntimeWriterBlock::Unavailable),
+            ("floor-unverified", RuntimeWriterBlock::FloorUnverified),
+        ] {
+            let mut output = installer_output(Some(75), reason.message(), false);
+            output.stdout = format!("CODEXHUB_RUNTIME_WRITER_BLOCKED={marker}\n");
+            assert_eq!(runtime_writer_block(&output), Some(reason));
+
+            // Older scripts retain the same explicit rejection messages.
+            output.stdout.clear();
+            assert_eq!(runtime_writer_block(&output), Some(reason));
+
+            output.exit_code = Some(0);
+            assert_eq!(runtime_writer_block(&output), None);
+            output.exit_code = Some(255);
+            assert_eq!(runtime_writer_block(&output), None);
+            output.exit_code = Some(75);
+            output.timed_out = true;
+            assert_eq!(runtime_writer_block(&output), None);
+        }
+        assert_eq!(
+            runtime_writer_block(&installer_output(Some(75), "npm could not finish", false)),
+            None
+        );
+    }
+
+    #[test]
+    fn runtime_writer_rejection_takes_priority_over_network_retry_diagnostics() {
+        let mut output = installer_output(
+            Some(75),
+            "curl: (28) Operation timed out\nAnother verified CodexHub runtime operation is active.\nremote port forwarding failed",
+            false,
+        );
+        output.stdout = "CODEXHUB_RUNTIME_WRITER_BLOCKED=active\n".into();
+        assert_eq!(
+            runtime_writer_block(&output),
+            Some(RuntimeWriterBlock::Active)
+        );
+        assert!(!official_installer_network_failure(&output));
+        assert!(RuntimeWriterBlock::Active
+            .summary()
+            .contains("Installation stopped"));
     }
 
     #[test]

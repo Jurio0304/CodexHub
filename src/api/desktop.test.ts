@@ -16,6 +16,24 @@ beforeEach(() => {
   invokeMocks.requiredInvoke.mockReset();
 });
 
+test("desktop proxy reads, probes and writes are separate operations", async () => {
+  const options = { remotePort: null, autoReconnect: true, restoreOnStartup: false };
+  await desktopApi.detectTunnelProxy();
+  await desktopApi.listProxyTunnels();
+  await desktopApi.refreshProxyTunnels(["host-a", "host-b"]);
+  await desktopApi.previewProxyTunnel("host-a", null);
+  await desktopApi.setProxyTunnel("host-a", "start", options);
+  await desktopApi.setProxyTunnel("host-a", "detach", options);
+  expect(invokeMocks.requiredInvoke.mock.calls).toEqual([
+    ["detect_tunnel_proxy"],
+    ["list_proxy_tunnels"],
+    ["refresh_proxy_tunnels", { hostIds: ["host-a", "host-b"] }],
+    ["preview_proxy_tunnel", { hostId: "host-a", remotePort: null }],
+    ["set_proxy_tunnel", { hostId: "host-a", action: "start", options }],
+    ["set_proxy_tunnel", { hostId: "host-a", action: "detach", options }]
+  ]);
+});
+
 test("desktop host tests and resource samples share the default timeout", async () => {
   invokeMocks.requiredInvoke.mockResolvedValue(undefined);
   await desktopApi.remoteProbeCodex("host-a");

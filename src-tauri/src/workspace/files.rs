@@ -2061,6 +2061,8 @@ pub(crate) fn is_prohibited_path(path: &str) -> bool {
         || path.ends_with("/.ssh")
         || path.contains("credential")
         || path.ends_with("/.codex-hub/env")
+        || path.ends_with("/.codex-hub/proxy.env")
+        || path.contains("/.codex-hub/proxy-backup-")
 }
 fn mime_for(name: &str) -> String {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();

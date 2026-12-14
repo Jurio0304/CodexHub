@@ -3,6 +3,22 @@ import type { HostOperationProgressEvent, HostResourceProgressEvent } from "../m
 import { mockApi } from "./mock";
 import { unavailableWorkspaceApi } from "./workspace";
 
+test("mock proxy supports configuration, pause, resume and restore without SSH", async () => {
+  const id = "mock-tunnel-host";
+  const options = { remotePort: 42000, autoReconnect: true, restoreOnStartup: false };
+  expect((await mockApi.setProxyTunnel(id, "save", options)).phase).toBe("off");
+  expect((await mockApi.setProxyTunnel(id, "start", options)).remotePort).toBe(42000);
+  const refreshed = await mockApi.refreshProxyTunnels([id]);
+  expect(refreshed.find((row) => row.hostId === id)?.phase).toBe("running");
+  expect(refreshed.some((row) => row.adopted)).toBe(false);
+  await expect(mockApi.setProxyTunnel(id, "detach", options)).rejects.toThrow("adopted tunnel");
+  expect((await mockApi.listProxyTunnels()).find((s) => s.hostId === id)?.phase).toBe("running");
+  expect((await mockApi.setProxyTunnel(id, "pause", options)).phase).toBe("paused");
+  expect((await mockApi.listProxyTunnels()).find((s) => s.hostId === id)?.options).toEqual(options);
+  expect((await mockApi.setProxyTunnel(id, "restart", options)).phase).toBe("running");
+  expect((await mockApi.setProxyTunnel(id, "stop", options)).enabled).toBe(false);
+});
+
 test("Mock launch at login remains disabled because it cannot modify the operating system", async () => {
   await expect(mockApi.setLaunchAtLogin(true)).rejects.toThrow("requires the Tauri desktop backend");
   expect((await mockApi.getSettings()).launchAtLogin).toBe(false);

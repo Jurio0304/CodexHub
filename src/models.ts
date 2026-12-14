@@ -66,6 +66,40 @@ export type AppUpdateStatus = Omit<AppUpdateStatusDto, "channel" | "state"> & {
 
 export type NetworkProxyCandidate = NetworkProxyCandidateDto;
 export type NetworkProxyStatus = NetworkProxyStatusDto;
+export type ProxyOptions = {
+  remotePort: number | null;
+  autoReconnect: boolean;
+  restoreOnStartup: boolean;
+};
+export type ProxyAction = "start" | "stop" | "restart" | "pause" | "save" | "detach";
+export type ProxyPreview = {
+  managed: boolean;
+  legacy: boolean;
+  legacyListening?: boolean;
+  portAvailable: boolean;
+  launcherReady: boolean;
+  localPort: number | null;
+  remotePort: number;
+  latencyMs: number;
+};
+export type ProxyStatus = {
+  hostId: string;
+  adopted?: boolean;
+  options: ProxyOptions;
+  enabled: boolean;
+  phase: "off" | "starting" | "running" | "retrying" | "stopping" | "paused" | "error";
+  localPort: number | null;
+  remotePort: number | null;
+  latencyMs: number | null;
+  bytesUp: number;
+  bytesDown: number;
+  connections: number;
+  retries: number;
+  retryInSecs: number | null;
+  message: string | null;
+  legacy: boolean;
+  needsReconnect: boolean;
+};
 export type LatestCodexVersion = LatestCodexVersionDto;
 
 export type RuntimePlatform = "windows" | "macos" | "linux";

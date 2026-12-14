@@ -306,7 +306,11 @@ pub(crate) fn configure_profile_remote_api_key(
         return Some(false);
     }
 
-    let script = remote_profile_api_key_script(env_var, &api_key);
+    // Shared env migration and profile writes must never overwrite one another.
+    // The subsequent launcher reconciliation takes its own lock in a new SSH session.
+    let script = codex_runtime::with_remote_codex_runtime_writer_lock(
+        &remote_profile_api_key_script(env_var, &api_key),
+    );
     let output = ssh::run_ssh_script(alias, &script, timeout).unwrap_or_else(|error| {
         failed_command_output(
             format!("ssh {alias} configure remote API env"),

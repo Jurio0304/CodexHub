@@ -1,6 +1,6 @@
 [package]
 name = "codexhub"
-version = "0.5.7"
+version = "0.6.0"
 description = "Windows desktop control plane for Codex App SSH workflows"
 authors = ["CodexHub"]
 edition = "2021"
@@ -41,4 +41,5 @@ url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+winreg = "0.55"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Security"] }

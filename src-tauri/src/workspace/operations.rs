@@ -738,6 +738,8 @@ fn protected(path: &str) -> bool {
         || path.ends_with("/.ssh")
         || path.contains("credential")
         || path.ends_with("/.codex-hub/env")
+        || path.ends_with("/.codex-hub/proxy.env")
+        || path.contains("/.codex-hub/proxy-backup-")
 }
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> WorkspaceError {
     WorkspaceError::new(
@@ -803,6 +805,8 @@ mod tests {
             "/home/alice/.ssh/id_ed25519",
             "/srv/credential-store/token",
             "/home/alice/.codex-hub/env",
+            "/home/alice/.codex-hub/proxy.env",
+            "/home/alice/.codex-hub/proxy-backup-20261214/proxy.env",
         ] {
             assert!(protected(path), "{path} must remain read-only");
         }

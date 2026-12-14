@@ -60,6 +60,8 @@ pub(crate) fn execute_upsert_ssh_config_host(
             .map(ssh::validate_ssh_alias)
             .transpose()?
             .unwrap_or_else(|| target_alias.clone());
+        proxy::guard_host(&app, &source_alias)?;
+        proxy::guard_host(&app, &target_alias)?;
         let mut next_hosts = load_hosts(&app, &state)?;
         if !source_alias.eq_ignore_ascii_case(&target_alias)
             && next_hosts.iter().any(|host| {
@@ -119,6 +121,7 @@ pub(crate) fn execute_delete_ssh_config_host(
 ) -> Result<SshConfigDeleteResult, String> {
     ensure_task_storage_healthy(&state)?;
     let normalized_alias = alias.trim().to_string();
+    proxy::guard_host(&app, &normalized_alias)?;
     let host_id = host_id_for_alias(&state, &normalized_alias);
     let host_name = host_name_for_alias(&state, &normalized_alias);
     let task_id = format!("task-delete-host-{}", timestamp_millis());
@@ -268,6 +271,9 @@ pub(crate) fn execute_update_host(
     patch: HostPatch,
 ) -> Result<Host, String> {
     run_durable_local(&state, "Update host", "hosts", || {
+        if patch.address.is_some() || patch.port.is_some() || patch.username.is_some() {
+            proxy::guard_host(&app, &id)?;
+        }
         let mut next_hosts = load_hosts(&app, &state)?;
 
         if let Some(host) = next_hosts.iter_mut().find(|host| host.id == id) {
@@ -310,6 +316,7 @@ pub(crate) fn execute_delete_host(
     id: String,
 ) -> Result<bool, String> {
     run_durable_local(&state, "Delete host", "hosts", || {
+        proxy::guard_host(&app, &id)?;
         let mut next_hosts = load_hosts(&app, &state)?;
         let before = next_hosts.len();
         next_hosts.retain(|host| host.id != id);

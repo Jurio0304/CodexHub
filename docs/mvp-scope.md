@@ -8,6 +8,8 @@ Build a desktop app that helps a user manage Codex App SSH multi-server workflow
 
 ## In Scope
 
+- A Proxy page between Hosts and Monitor with per-host authenticated Codex tunnels, diagnostics, bulk controls, reconnect policy, tray controls and opt-in startup restoration.
+
 - Tauri 2 + React + TypeScript + Vite desktop skeleton.
 - Desktop UI and local smoke/mock mode.
 - Local server inventory model.
@@ -45,7 +47,7 @@ Build a desktop app that helps a user manage Codex App SSH multi-server workflow
 - Automatic writes to Codex App private state.
 - Automatic Codex App SSH host registration through undocumented interfaces.
 - Forced local ChatGPT/Codex App SSH reconnect through undocumented interfaces.
-- A standalone Host action for remote Codex reload; the first version exposes it only as part of profile apply.
+- A standalone Host action for remote Codex reload. Profile and proxy changes handle reloads within their respective workflows.
 - Reading or writing local ChatGPT/Codex App private databases, sockets, caches, or IPC.
 - Broad cleanup of unmarked releases outside the verified Update adoption policy, automatic permanent deletion of staged Update backups, or cleanup of unmanaged captures, current, targeted, same/newer, in-use, invalid-marker, or identity-ambiguous Codex objects.
 - Mandatory remote terminal daemon, tmux dependency, or any promise to restore a disconnected foreground program.
