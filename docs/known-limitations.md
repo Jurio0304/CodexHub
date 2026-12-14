@@ -31,7 +31,7 @@ No public stable API was found for either of these local App actions:
 
 After a profile is applied, CodexHub can use SSH to send `SIGTERM` to strictly confirmed Codex processes owned by the current remote UID. The default mode targets App services and preserves interactive CLI/exec sessions; users may skip reload or explicitly acknowledge stopping all confirmed remote Codex sessions. This can prompt the local App to establish a replacement service, but it does not control the local App itself.
 
-If no replacement App service is observed within 15 seconds, the saved configuration remains active and the result directs the user to `Settings > Codex > Connections` in the local ChatGPT/Codex App. Profile and proxy changes may reload App services. Hosts has no standalone reload button.
+If no replacement App service is observed within 15 seconds, the saved configuration remains active and the result directs the user to `Settings > Codex > Connections` in the local ChatGPT/Codex App. Profile and proxy changes may reload App services, and there is no standalone Host reload button.
 
 ### Proxy tunnels
 

@@ -1885,7 +1885,7 @@ codexhub_test_sleep() {{ :; }}
     fn install_runtime_reconcile_and_cleanup_order_is_stable() {
         let source = normalized_fixture_source(include_str!("services/host_operations.rs"));
         let reconcile_guard = source
-            .find("let should_reconcile_runtime = successful_install.is_some() || has_runtime_recovery_floor")
+            .find("let should_reconcile_runtime =")
             .expect("runtime recovery guard");
         let reconcile = source
             .find("let runtime_reconcile_result = if should_reconcile_runtime")
@@ -1901,6 +1901,15 @@ codexhub_test_sleep() {{ :; }}
         assert!(reconcile < final_verify);
         assert!(final_verify < cleanup);
         assert!(reconcile_guard < reconcile);
+        // A blocked writer must prevent both normal installation and recovery writes.
+        let guard = source[reconcile_guard..reconcile]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            guard,
+            "let should_reconcile_runtime = writer_blocked.is_none() && (successful_install.is_some() || has_runtime_recovery_floor);"
+        );
         assert!(source[reconcile..final_verify].contains("before_version.as_deref()"));
         assert!(source[reconcile..final_verify].contains("strict_current_runtime.as_ref()"));
         assert!(source.contains(
