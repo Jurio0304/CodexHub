@@ -70,6 +70,7 @@ impl Saved {
         self.port = random_port();
         self.options = Options {
             remote_port: None,
+            auto_recover: true,
             auto_reconnect: true,
             restore_on_startup: true,
         };
@@ -94,6 +95,7 @@ impl Saved {
             phase,
             local_port: self.adoption.as_ref().map(|a| a.local_port),
             adopted: self.adoption.as_ref().is_some_and(|a| !a.pending),
+            recovery_available: None,
             remote_port: (!self.detached).then_some(self.port),
             latency_ms: None,
             bytes_up: 0,
@@ -136,7 +138,7 @@ pub(super) fn identity(host: &Host) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(input)))
 }
 
-fn database(paths: &AppPaths) -> Result<Connection, String> {
+pub(super) fn database(paths: &AppPaths) -> Result<Connection, String> {
     let db = Connection::open(paths.database_path())
         .map_err(|_| "Could not open the tunnel settings database.")?;
     db.busy_timeout(Duration::from_secs(4))
@@ -145,7 +147,11 @@ fn database(paths: &AppPaths) -> Result<Connection, String> {
         "CREATE TABLE IF NOT EXISTS proxy_tunnel_revisions(
         revision INTEGER PRIMARY KEY, host_id TEXT NOT NULL, settings TEXT NOT NULL,
         saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-        CREATE INDEX IF NOT EXISTS proxy_tunnel_host ON proxy_tunnel_revisions(host_id,revision);",
+        CREATE INDEX IF NOT EXISTS proxy_tunnel_host ON proxy_tunnel_revisions(host_id,revision);
+        CREATE TABLE IF NOT EXISTS proxy_installation(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS proxy_guard_receipts(
+            host_id TEXT PRIMARY KEY, receipt TEXT NOT NULL);",
     )
     .map_err(|_| "Could not prepare tunnel storage.")?;
     Ok(db)
@@ -258,6 +264,7 @@ mod tests {
             identity: "fixture-binding".into(),
             options: Options {
                 remote_port: None,
+                auto_recover: true,
                 auto_reconnect: true,
                 restore_on_startup: true,
             },

@@ -21,7 +21,7 @@
   </p>
 
   <p>
-    <img alt="Release" src="https://img.shields.io/badge/release-v0.6.0-2563eb" />
+    <img alt="Release" src="https://img.shields.io/badge/release-v0.6.1-2563eb" />
     <img alt="License" src="https://img.shields.io/badge/license-MIT-16a34a" />
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20macOS%20%2B%20Linux-0078D4" />
     <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB" />
@@ -124,11 +124,11 @@ For the Linux desktop app:
 
 For everyday use, download the latest stable build from this repository's Releases page.
 
-* Windows: download and run `CodexHub_0.6.0_x64-setup.exe`; signed stable installers can check and install future Windows updates from Settings.
-* macOS Apple Silicon: download `CodexHub_0.6.0_aarch64.dmg`, open it, and move `CodexHub.app` to Applications. The v0.6.0 macOS artifact is unsigned/ad-hoc, so macOS may require Control-click > Open or Privacy & Security approval the first time. Only trust files downloaded from this repository's Release page.
+* Windows: download and run `CodexHub_0.6.1_x64-setup.exe`; signed stable installers can check and install future Windows updates from Settings.
+* macOS Apple Silicon: download `CodexHub_0.6.1_aarch64.dmg`, open it, and move `CodexHub.app` to Applications. The v0.6.1 macOS artifact is unsigned/ad-hoc, so macOS may require Control-click > Open or Privacy & Security approval the first time. Only trust files downloaded from this repository's Release page.
 * The `.app.tar.gz` asset is for the in-app updater. macOS users should install from the `.dmg`, not by manually extracting the updater archive.
-* Linux Ubuntu/Debian x86_64: install `CodexHub_0.6.0_amd64.deb`. Linux uses the macOS-style appearance by default and can be switched in Settings. Validated Linux stable builds participate in the signed updater feed.
-* Linux Ubuntu/Debian arm64: install `CodexHub_0.6.0_arm64.deb`. Validated Linux stable builds participate in the signed updater feed.
+* Linux Ubuntu/Debian x86_64: install `CodexHub_0.6.1_amd64.deb`. Linux uses the macOS-style appearance by default and can be switched in Settings. Validated Linux stable builds participate in the signed updater feed.
+* Linux Ubuntu/Debian arm64: install `CodexHub_0.6.1_arm64.deb`. Validated Linux stable builds participate in the signed updater feed.
 * If Settings update checks fail, CodexHub opens a log dialog and records the run in Tasks for later review.
 
 ## ⚡ Quick Start
@@ -187,6 +187,10 @@ Open **Proxy** between **Hosts** and **Monitor**. Keep your local HTTP CONNECT p
 
 For either type, use **Configure** to enable **Reconnect automatically** and **Restore when CodexHub starts**. Adopted tunnels reconnect on their original fixed ports. Enable **Launch at login** and **Minimize to tray** for unattended use. **Quit** ends forwarding for all managed tunnels. On the next launch, CodexHub restores enabled, unpaused tunnels according to their startup preferences.
 
+For authenticated tunnels, **Release stale tunnels from this installation** is on by default. It helps reclaim the original port after sleep or a network change. A heartbeat travels over the existing SSH connection every 30 seconds. After 120 seconds of silence, the remote helper checks the session, active clients and local proxy response before it can close its own stale SSH connection. A reconnect can request the same checks sooner once the previous local SSH process has exited.
+
+**Diagnose** only inspects the port. A recovery candidate still has to pass the checks when you connect. CodexHub leaves adopted, unrecognized and pre-upgrade listeners alone. If the host cannot verify ownership, normal forwarding remains available and the Proxy page reports that automatic release is unavailable. See [proxy requirements](docs/known-limitations.md#proxy-tunnels).
+
 ### Use Workspace Terminal, Files, Split, and Transfers
 
 * Terminal opens local shells or existing SSH aliases in tabs. Disconnects stay visible and can be reconnected; resize, search, scrollback, screen-reader mode, and large-paste confirmation are available from the workspace and Settings.
@@ -215,8 +219,8 @@ For either type, use **Configure** to enable **Reconnect automatically** and **R
 
 ## ⚠️ Known Limitations
 
-* The v0.6.0 macOS artifact remains unsigned/ad-hoc; Developer ID signing and notarization are not configured yet.
-* Linux desktop packages target Ubuntu/Debian x86_64 and arm64 `.deb` first; rpm, AppImage, Snap, and Flatpak are not in scope for v0.6.0.
+* The v0.6.1 macOS artifact remains unsigned/ad-hoc; Developer ID signing and notarization are not configured yet.
+* Linux desktop packages target Ubuntu/Debian x86_64 and arm64 `.deb` first; rpm, AppImage, Snap, and Flatpak are not in scope for v0.6.1.
 * CodexHub does not automatically register SSH hosts inside Codex App.
 * CodexHub can reload the current SSH user's remote Codex processes after profile apply, but it cannot force the local ChatGPT/Codex App to reconnect or use private app IPC.
 * Remote reload is available only inside profile apply; there is no standalone Host reload button.

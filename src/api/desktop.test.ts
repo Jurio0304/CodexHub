@@ -17,7 +17,7 @@ beforeEach(() => {
 });
 
 test("desktop proxy reads, probes and writes are separate operations", async () => {
-  const options = { remotePort: null, autoReconnect: true, restoreOnStartup: false };
+  const options = { remotePort: null, autoReconnect: true, autoRecover: false, restoreOnStartup: false };
   await desktopApi.detectTunnelProxy();
   await desktopApi.listProxyTunnels();
   await desktopApi.refreshProxyTunnels(["host-a", "host-b"]);

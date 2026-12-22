@@ -26,6 +26,14 @@ For authenticated tunnels, the runtime writer lock coordinates the launcher, pro
 
 **Detach** ends an adopted forward and retires its saved settings. The supervisor exclusion remains in place. Detaching never edits the remote environment, reloads Codex or creates a replacement. The next manual start uses automatic port selection, the authenticated relay and normal launcher preflight.
 
+### Recovery of a dedicated authenticated tunnel
+
+Before arming a guardian, the desktop checks the effective SSH forwarding configuration and verifies the authenticated relay. The Python process already holding stdin open pins its own unprivileged SSH parent with a pidfd. The receipt in SQLite records a random tunnel ID, target identity, local child PID, Linux boot ID, UID, login scope, process start times and listener inode. The desktop derives a per-session capability from this receipt, its installation UUID, app directory and the host's keyring credential. The capability travels through SSH stdin and remains in memory on the guardian. No capability appears in the receipt, process arguments, UI or task log.
+
+The guardian reads one-byte heartbeats every 30 seconds. After 120 seconds without one it may run a health check. During reconnection the desktop can also request this check after confirming the previous local PID is absent and the last heartbeat is at least 10 seconds old. The request uses a new SSH session and a per-tunnel abstract Unix socket with peer credentials. Preview only queries ownership. The worker rechecks its cancellation token, target and receipt before requesting release.
+
+Only the guardian can send a single SIGTERM to its pinned parent. It verifies the dedicated process tree, cgroup, socket and client states before each of two anonymous loopback CONNECT challenges and again before signalling. Only receive timeouts on both probes count. A response, a fresh heartbeat, SSH EOF, new traffic or uncertain ownership vetoes release. The desktop confirms the port can be bound and repeats the ordinary authenticated relay verification. The guardian and its abstract socket end with the SSH session. Offline fixtures in `scripts/test-proxy-guard.py` replace all process, network and signal operations.
+
 Both types continue forwarding while CodexHub runs in the tray. A full application exit closes managed forwards. Startup recovery, including launch at login, respects each host's enabled, paused and restore preferences.
 
 The local platform layer owns OS-specific paths and command discovery. Windows keeps `%USERPROFILE%\.ssh\config`, while macOS and Linux use `~/.ssh/config`, `~/.ssh/id_ed25519`, `~/.codex/config.toml`, `~/.codex/skills`, and the Codex binary search order documented in `docs/macos-support.md` and `docs/linux-support.md`.

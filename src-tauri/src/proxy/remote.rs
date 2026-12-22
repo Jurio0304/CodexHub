@@ -4,7 +4,8 @@ use crate::{services::codex_runtime, ssh};
 const TRANSACTION: &str = include_str!("remote_scope.py");
 const MARKER: &str = "CODEXHUB_PROXY=";
 const INVALID: &str = "Could not verify the remote proxy operation.";
-pub(super) const FOREIGN: &str = "Another CodexHub installation manages this proxy. Stop it there first.";
+pub(super) const FOREIGN: &str =
+    "Another CodexHub installation manages this proxy. Stop it there first.";
 const LAUNCHER: &str = "Install Codex in ~/.local/bin and check the login shell PATH first.";
 
 #[derive(Debug, PartialEq)]
@@ -51,6 +52,9 @@ fn response(out: &ssh::SshCommandOutput) -> Result<&str, String> {
             "Remote port did not require proxy authentication. Check tunnel ownership."
         }
         _ if out.timed_out => "Remote proxy operation timed out. Check the SSH connection.",
+        None if out.exit_code == Some(255) => {
+            "Cannot run the proxy operation over SSH. Check the connection."
+        }
         _ if out.stdout.contains("CODEXHUB_RUNTIME_WRITER_BLOCKED=") => {
             "Remote Codex is busy or its runtime could not be verified. Retry after maintenance."
         }
@@ -205,6 +209,15 @@ mod tests {
             timed_out: false,
         };
         assert_eq!(response(&output).unwrap_err(), INVALID);
+        let disconnected = ssh::SshCommandOutput {
+            exit_code: Some(255),
+            stdout: String::new(),
+            ..output
+        };
+        assert_eq!(
+            response(&disconnected).unwrap_err(),
+            "Cannot run the proxy operation over SSH. Check the connection."
+        );
         let preview = script("inspect", 0, "").unwrap();
         assert!(!preview.contains("codexhub_runtime_lock_acquire"));
         assert!(preview.contains("transaction('inspect'"));

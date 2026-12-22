@@ -1,13 +1,22 @@
-use super::{relay::Relay, remote, Saved};
+use super::{recovery, relay::Relay, remote, Saved};
 use crate::{
     read_settings, services::updater_operations as network, ssh, AppPaths, NetworkProxyMode,
 };
 use std::{process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
     time::timeout,
 };
+
+pub(super) const HEARTBEAT: Duration = Duration::from_secs(30);
+
+fn pulse_due(last: Option<(std::time::Instant, bool)>, enabled: bool) -> bool {
+    match last {
+        Some((at, before)) if before == enabled => enabled && at.elapsed() >= HEARTBEAT,
+        _ => true, // The initial policy and later preference changes go out immediately.
+    }
+}
 
 #[cfg(any(windows, test))]
 fn system_endpoint(value: &str) -> Option<u16> {
@@ -93,6 +102,7 @@ fn args(alias: &str, remote_port: u16, relay_port: u16) -> Result<Vec<String>, S
         "ConnectTimeout=12",
         "ForwardAgent=no",
         "ForwardX11=no",
+        "PermitLocalCommand=no",
         "RequestTTY=no",
         "StdinNull=no",
         "ForkAfterAuthentication=no",
@@ -164,6 +174,8 @@ pub(super) struct Connection {
     // Tokio's Child::wait closes the child's stdin on the first poll. Keep the write
     // end here for the lifetime of the forward, including cancelled monitor polls.
     _keepalive: ChildStdin,
+    pub receipt: Option<recovery::Receipt>,
+    last_pulse: Option<(std::time::Instant, bool)>,
     pub relay: Relay,
     pub upstream: u16,
 }
@@ -173,54 +185,122 @@ pub(super) async fn forward(
     remote_port: u16,
     local_port: u16,
 ) -> Result<Child, String> {
+    // An adopted supervisor forward must never acquire an authenticated guardian.
+    Ok(open_ssh(alias, remote_port, local_port, None).await?.0)
+}
+
+// Respect SSH configuration, but never authorize recovery on shared/extra forwards.
+fn dedicated(config: &str, remote: u16, local: u16) -> bool {
+    let expected = format!("remoteforward [127.0.0.1]:{remote} [127.0.0.1]:{local}");
+    let mut forwards = config.lines().filter(|s| {
+        matches!(
+            s.split_whitespace().next(),
+            Some("remoteforward" | "localforward" | "dynamicforward")
+        )
+    });
+    forwards.next() == Some(expected.as_str())
+        && forwards.next().is_none()
+        && config
+            .lines()
+            .any(|s| matches!(s, "controlmaster false" | "controlmaster no"))
+        && !config
+            .lines()
+            .any(|s| s.starts_with("controlpath ") && s != "controlpath none")
+}
+
+async fn dedicated_config(args: &[String], remote: u16, local: u16) -> bool {
+    let mut cmd = Command::new("ssh");
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let check = cmd
+        .arg("-G")
+        .args(args)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    matches!(timeout(Duration::from_secs(5),check).await, Ok(Ok(out)) if out.status.success()
+        && dedicated(&String::from_utf8_lossy(&out.stdout),remote,local))
+}
+
+async fn open_ssh(
+    alias: &str,
+    remote_port: u16,
+    local_port: u16,
+    tunnel: Option<String>,
+) -> Result<(Child, Option<recovery::Receipt>), String> {
+    let args = args(alias, remote_port, local_port)?;
+    let tunnel = if tunnel.is_some() && dedicated_config(&args, remote_port, local_port).await {
+        tunnel
+    } else {
+        None
+    };
     let mut cmd = Command::new("ssh");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let mut child = cmd
-        .args(args(alias, remote_port, local_port)?)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| "Could not start OpenSSH.")?;
-    child
+    let script = match &tunnel {
+        Some(id) => recovery::handshake(remote_port, id),
+        None => handshake(remote_port, true),
+    };
+    let send = child
         .stdin
         .as_mut()
         .ok_or("SSH input unavailable.")?
-        .write_all(handshake(remote_port, true).as_bytes())
+        .write_all(script.as_bytes());
+    timeout(Duration::from_secs(20), send)
         .await
+        .map_err(|_| "SSH handshake timed out.")?
         .map_err(|_| "SSH handshake failed.")?;
-    let mut reader = BufReader::new(child.stdout.take().ok_or("SSH output unavailable.")?);
+    let mut reader = BufReader::new(
+        child
+            .stdout
+            .take()
+            .ok_or("SSH output unavailable.")?
+            .take(16384),
+    );
     let ready = timeout(Duration::from_secs(20), async {
         let mut line = String::new();
         for _ in 0..12 {
             line.clear();
             if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                return false;
+                break;
             }
             if line.trim() == "CODEXHUB_FORWARD_READY" {
-                return true;
+                return Some(None);
+            }
+            if let Some(data) = line.trim_end().strip_prefix("CODEXHUB_FORWARD_READY ") {
+                let receipt =
+                    recovery::Receipt::parse(data, tunnel.clone()?, child.id()?, remote_port)?;
+                return Some(Some(receipt));
             }
         }
-        false
+        None
     })
     .await
-    .unwrap_or(false);
-    if !ready {
-        return Err(
-            "SSH did not confirm a loopback-only forward. Check SSH access and port availability."
-                .into(),
-        );
-    }
-    Ok(child)
+    .ok()
+    .flatten()
+    .ok_or(
+        "SSH did not confirm a loopback-only forward. Check SSH access and port availability.",
+    )?;
+    Ok((child, ready))
 }
 
 impl Connection {
     pub async fn open(cfg: &Saved, upstream: u16, token: &str) -> Result<Self, String> {
         let relay = Relay::bind(upstream, token).await?;
-        let child = forward(&cfg.alias, cfg.port, relay.port()).await?;
-        Self::from_forward(child, relay, upstream)
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let (child, receipt) = open_ssh(&cfg.alias, cfg.port, relay.port(), Some(id)).await?;
+        let mut link = Self::from_forward(child, relay, upstream)?;
+        link.receipt = receipt;
+        Ok(link)
     }
 
     fn from_forward(mut child: Child, relay: Relay, upstream: u16) -> Result<Self, String> {
@@ -228,9 +308,34 @@ impl Connection {
         Ok(Self {
             child,
             _keepalive: keepalive,
+            receipt: None,
+            last_pulse: None,
             relay,
             upstream,
         })
+    }
+
+    pub async fn arm(&mut self, key: &str, enabled: bool) -> Result<(), String> {
+        self.write(key.as_bytes()).await?;
+        self.pulse(enabled).await
+    }
+
+    async fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        timeout(Duration::from_secs(4), self._keepalive.write_all(data))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| "SSH tunnel disconnected.".into())
+    }
+
+    // The monitor samples the live option without replacing an active transport.
+    pub async fn pulse(&mut self, enabled: bool) -> Result<(), String> {
+        if self.receipt.is_none() || !pulse_due(self.last_pulse, enabled) {
+            return Ok(());
+        }
+        self.write(if enabled { b"1" } else { b"0" }).await?;
+        self.last_pulse = Some((std::time::Instant::now(), enabled));
+        Ok(())
     }
 
     pub async fn verify(&mut self, cfg: &Saved, token: &str) -> Result<(), String> {
@@ -257,6 +362,36 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_periodic_traffic_when_disabled_and_no_burst_after_sleep() {
+        let now = std::time::Instant::now();
+        assert_eq!(HEARTBEAT, Duration::from_secs(30));
+        for enabled in [false, true] {
+            assert!(pulse_due(None, enabled));
+            assert!(pulse_due(Some((now, !enabled)), enabled));
+            assert!(!pulse_due(Some((now, enabled)), enabled));
+            assert_eq!(
+                pulse_due(Some((now - HEARTBEAT, enabled)), enabled),
+                enabled
+            );
+        }
+    }
+    #[test]
+    fn never_guard_an_extra_or_multiplexed_forward() {
+        let cfg = "controlmaster false\nremoteforward [127.0.0.1]:23111 [127.0.0.1]:35678\n";
+        assert!(dedicated(cfg, 23111, 35678));
+        for extra in [
+            "remoteforward /tmp/sock remote:1",
+            "localforward 5900 [localhost]:0",
+            "dynamicforward 3000",
+            "controlpath /tmp/shared",
+        ] {
+            assert!(!dedicated(&format!("{cfg}{extra}"), 23111, 35678));
+        }
+        assert!(!dedicated(&cfg.replace("false", "true"), 23111, 35678));
+        assert!(!dedicated(cfg, 23111, 35679));
+    }
+
     #[test]
     fn windows_proxy_only_uses_anonymous_http_loopback() {
         assert_eq!(
@@ -334,6 +469,7 @@ mod tests {
             identity: "probe".into(),
             options: super::super::Options {
                 remote_port: None,
+                auto_recover: true,
                 auto_reconnect: false,
                 restore_on_startup: false,
             },

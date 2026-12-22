@@ -65,12 +65,13 @@ export function ProxyOptionsDialog({ host, draft, copy, launchAtLogin, direct, o
   const [auto, setAuto] = useState(!host.adopted && draft.remotePort === null);
   const [port, setPort] = useState(String((host.adopted ? host.remotePort : draft.remotePort) ?? host.remotePort ?? ""));
   const [autoReconnect, setReconnect] = useState(draft.autoReconnect);
+  const [autoRecover, setRecover] = useState(draft.autoRecover);
   const [restoreOnStartup, setRestore] = useState(draft.restoreOnStartup);
   const remotePort = auto ? null : Number(port);
   const invalid = !auto && (!/^\d{1,5}$/.test(port) || Number(port) < 1024 || Number(port) > 65535);
-  const options: ProxyOptions = { remotePort, autoReconnect, restoreOnStartup };
+  const options: ProxyOptions = { remotePort, autoReconnect, autoRecover, restoreOnStartup };
   const changed = host.options.remotePort !== remotePort || host.options.autoReconnect !== autoReconnect ||
-    host.options.restoreOnStartup !== restoreOnStartup;
+    host.options.restoreOnStartup !== restoreOnStartup || host.options.autoRecover !== autoRecover;
   const submit = (action: "save" | "start") => onSubmit({
     action, hosts: [{ ...host, options }],
     preferencesOnly: action === "save" && options.remotePort === host.options.remotePort
@@ -97,6 +98,13 @@ export function ProxyOptionsDialog({ host, draft, copy, launchAtLogin, direct, o
         <strong>{copy.autoReconnect}</strong>
         <Switch label={copy.autoReconnect} on={autoReconnect} onToggle={() => setReconnect(!autoReconnect)} />
       </div>
+      {!host.adopted && <>
+        <div className="proxyOption">
+          <strong>{copy.autoRecover}</strong>
+          <Switch label={copy.autoRecover} on={autoRecover} onToggle={() => setRecover(!autoRecover)} />
+        </div>
+        <p>{copy.recoveryHint}</p>
+      </>}
       <div className="proxyOption">
         <strong>{copy.restore}</strong>
         <Switch label={copy.restore} on={restoreOnStartup} onToggle={() => setRestore(!restoreOnStartup)} />
@@ -161,11 +169,17 @@ export function DetachProxyDialog({ host, copy, tunnels, onClose, onDone }: {
   );
 }
 
+function portUsable(host: TunnelRow, result: ProxyPreview) {
+  if (result.portAvailable) return true;
+  if (result.remotePort !== (host.options.remotePort ?? host.remotePort)) return false;
+  return (result.portOwner === "active" && host.phase === "running") ||
+    (result.portOwner === "recoverable" && host.options.autoRecover);
+}
+
 async function preflight(host: TunnelRow): Promise<CheckResult> {
   try {
     const result = await api.previewProxyTunnel(host.hostId, host.options.remotePort);
-    const ownPort = result.managed && result.remotePort === host.remotePort;
-    const fixedPortBusy = host.options.remotePort !== null && !result.portAvailable && !ownPort;
+    const fixedPortBusy = host.options.remotePort !== null && !portUsable(host, result);
     return { result, blocked: !result.launcherReady || !result.localPort || fixedPortBusy };
   } catch (error) {
     return { error: formatInvokeError(error), blocked: true };
@@ -205,15 +219,17 @@ function usePreflight(request: ProxyRequest) {
 }
 
 function Diagnostic({ host, copy, result }: { host: TunnelRow; copy: ProxyCopy; result: ProxyPreview }) {
-  const ownPort = result.managed && result.remotePort === host.remotePort;
-  const available = result.portAvailable || ownPort;
+  const available = portUsable(host, result);
+  const label = result.portAvailable ? copy.available : result.portOwner === "active" ? copy.activePort :
+    result.portOwner === "recoverable" && available ? copy.recoverable :
+      result.portOwner === "protected" ? copy.protectedPort : copy.occupied;
   return (
     <>
       <div className="proxyCheckInfo">
         <span>SSH · {result.latencyMs} ms</span>
         <span className={result.localPort ? "" : "proxyIssue"}>{result.localPort ? copy.local + " · " + result.localPort : copy.none}</span>
         <span className={available ? "" : "proxyIssue"}>
-          {host.options.remotePort === null && !ownPort ? copy.candidate : copy.remote} · {result.remotePort} · {ownPort ? copy.activePort : result.portAvailable ? copy.available : copy.occupied}
+          {host.options.remotePort === null && result.portAvailable ? copy.candidate : copy.remote} · {result.remotePort} · {label}
         </span>
         <span className={result.launcherReady ? "" : "proxyIssue"}>
           {result.launcherReady ? copy.launcher + " · " + copy.ready : copy.launcherMissing}
@@ -291,6 +307,7 @@ export function ProxyConfirmDialog({ request, copy, tunnels, onClose, onDone }: 
                 <div className="proxyCheckInfo">
                   <span>{copy.remote} · {host.options.remotePort ?? copy.auto}</span>
                   <span>{copy.autoReconnect} · {host.options.autoReconnect ? "✓" : "—"}</span>
+                  {!host.adopted && <span>{copy.autoRecover} · {host.options.autoRecover ? "✓" : "—"}</span>}
                   <span>{copy.restore} · {host.options.restoreOnStartup ? "✓" : "—"}</span>
                 </div>
               )}

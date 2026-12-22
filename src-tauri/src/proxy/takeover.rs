@@ -41,6 +41,7 @@ pub(super) fn lease(paths: &AppPaths, alias: &str) -> Result<File, String> {
 fn preferences(port: u16) -> Options {
     Options {
         remote_port: Some(port),
+        auto_recover: false,
         auto_reconnect: true,
         restore_on_startup: true,
     }

@@ -1,6 +1,7 @@
 //! Per-host proxy intent is durable. SSH children and counters belong to this app process.
 mod attached;
 mod external;
+mod recovery;
 mod relay;
 mod remote;
 mod store;
@@ -26,8 +27,14 @@ use tokio_util::sync::CancellationToken;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Options {
     remote_port: Option<u16>,
+    #[serde(default = "recover_by_default")]
+    auto_recover: bool,
     auto_reconnect: bool,
     restore_on_startup: bool,
+}
+
+fn recover_by_default() -> bool {
+    true
 }
 
 impl Options {
@@ -69,6 +76,7 @@ pub(crate) struct Status {
     message: Option<String>,
     legacy: bool,
     adopted: bool,
+    recovery_available: Option<bool>,
     needs_reconnect: bool,
 }
 
@@ -90,6 +98,7 @@ pub(crate) struct Preview {
     legacy: bool,
     legacy_listening: bool,
     port_available: bool,
+    port_owner: recovery::PortOwner,
     launcher_ready: bool,
     local_port: Option<u16>,
     remote_port: u16,
@@ -299,15 +308,16 @@ pub(crate) async fn preview_proxy_tunnel(
         .await
         .map_err(|_| "Tunnel manager stopped.")?;
     let paths = hub.paths.clone();
-    let remembered = hub
-        .slots()?
-        .get(&host_id)
-        .filter(|s| s.saved.options.remote_port == remote_port)
-        .map(|s| s.saved.port);
+    let previous = hub.slots()?.get(&host_id).map(|s| s.saved.clone());
     let manager = hub.clone();
     run_blocking_command("preview_proxy_tunnel", move || {
         let host = host(&paths, &host_id)?;
         let identity = store::identity(&host)?;
+        let previous = previous.filter(|cfg| cfg.identity == identity && cfg.adoption.is_none());
+        let remembered = previous
+            .as_ref()
+            .filter(|cfg| cfg.options.remote_port == remote_port)
+            .map(|cfg| cfg.port);
         let mut port = remote_port
             .or(remembered)
             .unwrap_or_else(store::random_port);
@@ -317,10 +327,26 @@ pub(crate) async fn preview_proxy_tunnel(
         let local_port = transport::local_port(&paths).ok();
         let now = Instant::now();
         let mut info = remote::inspect(&host.host_alias, port)?;
+        // Managed environment files alone say nothing about the current listener.
+        let mut owner = if info.port_available {
+            recovery::PortOwner::Free
+        } else if let Some(cfg) = previous.as_ref().filter(|cfg| cfg.port == port) {
+            recovery::inspect(&paths, cfg)?.owner
+        } else {
+            recovery::PortOwner::Unknown
+        };
         if remote_port.is_none() {
-            if !info.port_available && !info.managed {
+            if matches!(
+                owner,
+                recovery::PortOwner::Unknown | recovery::PortOwner::Protected
+            ) {
                 port = store::random_port();
                 info = remote::inspect(&host.host_alias, port)?;
+                owner = if info.port_available {
+                    recovery::PortOwner::Free
+                } else {
+                    recovery::PortOwner::Unknown
+                };
             }
             manager
                 .proposed
@@ -332,7 +358,8 @@ pub(crate) async fn preview_proxy_tunnel(
             managed: info.managed,
             legacy: info.legacy || info.legacy_listening,
             legacy_listening: info.legacy_listening,
-            port_available: info.port_available,
+            port_available: owner == recovery::PortOwner::Free,
+            port_owner: owner,
             launcher_ready: info.launcher_ready,
             local_port,
             remote_port: port,

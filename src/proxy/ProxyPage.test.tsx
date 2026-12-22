@@ -10,9 +10,9 @@ import { useProxyTunnels, type ProxyTunnels } from "./useProxyTunnels";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const options = { remotePort: null, autoReconnect: true, restoreOnStartup: true };
+const options = { remotePort: null, autoReconnect: true, autoRecover: true, restoreOnStartup: true };
 const ready: ProxyPreview = {
-  localPort: 7901, remotePort: 47100, managed: false, legacy: false, launcherReady: true, portAvailable: true, latencyMs: 10
+  localPort: 7901, remotePort: 47100, managed: false, legacy: false, launcherReady: true, portAvailable: true, portOwner: "free", latencyMs: 10
 };
 const adopted: ProxyStatus = {
   adopted: true, hostId: "a", phase: "running", enabled: true,
@@ -117,6 +117,7 @@ test("adopted rows keep the original port and stop without a launcher check or a
   expect(screen.getByRole("textbox", { name: "Remote port" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Automatic" })).toBeDisabled();
   expect(screen.getByRole("switch", { name: "Reconnect automatically" })).toBeEnabled();
+  expect(screen.queryByRole("switch", { name: uiCopy.en.proxy.autoRecover })).toBeNull();
   await user.keyboard("{Escape}");
   await user.click(row.getByRole("switch"));
   expect(screen.getByText(uiCopy.en.proxy.stopAdopted)).toBeVisible();
@@ -271,6 +272,42 @@ test("a blocked fixed port keeps the draft available when returning from diagnos
   await user.keyboard("{Escape}");
   expect(await screen.findByRole("textbox", { name: "Remote port" })).toHaveValue("47100");
   expect(apply).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["unknown", true, false], ["protected", true, false],
+  ["recoverable", false, false], ["recoverable", true, true],
+  ["active", true, false]
+] as const)("fixed port %s, recovery %s, allowed %s", async (portOwner, autoRecover, allowed) => {
+  const current = { ...adopted, adopted: false, phase: "error" as const, legacy: false,
+    options: { ...adopted.options, autoRecover } };
+  const { user, probe, apply } = page([current]);
+  probe.mockResolvedValue({ ...ready, managed: true, portAvailable: false, portOwner });
+  await user.click(screen.getByRole("button", { name: uiCopy.en.proxy.retry }));
+  const dialog = within(screen.getByRole("dialog"));
+  const submit = dialog.getByRole("button", { name: "Confirm · Reconnect" });
+  await waitFor(() => expect(dialog.queryByText(uiCopy.en.proxy.checkingHosts)).toBeNull());
+  expect(apply).not.toHaveBeenCalled();
+  if (allowed) {
+    expect(await dialog.findByText(new RegExp(uiCopy.en.proxy.recoverable))).toBeVisible();
+    await user.click(submit);
+    expect(apply).toHaveBeenCalledWith("a", "restart", current.options);
+  } else {
+    expect(await dialog.findByText(uiCopy.en.proxy.trouble)).toBeVisible();
+    expect(submit).toBeDisabled();
+  }
+});
+
+test("recovery is independent of automatic reconnect and can change without restarting", async () => {
+  const { user, apply, probe } = page([{ ...adopted, adopted: false, legacy: false }]);
+  await user.click(within(screen.getByRole("article", { name: "alpha" })).getByRole("button", { name: "Configure" }));
+  const toggle = screen.getByRole("switch", { name: uiCopy.en.proxy.autoRecover });
+  expect(toggle).toBeChecked();
+  await user.click(toggle);
+  await user.click(screen.getByRole("button", { name: "Save settings" }));
+  await user.click(screen.getByRole("button", { name: "Confirm · Save settings" }));
+  expect(probe).not.toHaveBeenCalled();
+  expect(apply).toHaveBeenCalledWith("a", "save", { ...adopted.options, autoRecover: false });
 });
 
 test("pause and stop explain their distinct effects and do not depend on a live preflight", async () => {

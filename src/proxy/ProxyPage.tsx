@@ -117,7 +117,7 @@ function LocalProxy({ copy, settings, settingsSaving, onSaveSettings, onManualPr
 }
 function inactive(hostId: string): ProxyStatus {
   return {
-    hostId, options: { remotePort: null, autoReconnect: true, restoreOnStartup: true }, enabled: false,
+    hostId, options: { remotePort: null, autoReconnect: true, autoRecover: true, restoreOnStartup: true }, enabled: false,
     phase: "off", localPort: null, remotePort: null, latencyMs: null, bytesUp: 0, bytesDown: 0,
     connections: 0, retries: 0, retryInSecs: null, message: null, legacy: false, needsReconnect: false
   };
@@ -219,11 +219,14 @@ function HostRow({ row, copy: t, selected, disabled, direct, onSelect, onAction,
           <div><dt>{t.connections}</dt><dd>{unknown ? t.trafficUnknown : row.connections}</dd></div>
           {row.phase !== "running" && row.latencyMs !== null && <div><dt>{t.latency}</dt><dd>{row.latencyMs} ms</dd></div>}
           <div><dt>{t.autoReconnect}</dt><dd>{row.options.autoReconnect ? t.yes : t.no}</dd></div>
+          {!row.adopted && <div><dt>{t.autoRecover}</dt><dd>{row.options.autoRecover ? t.yes : t.no}</dd></div>}
           <div><dt>{t.restore}</dt><dd>{row.options.restoreOnStartup ? t.yes : t.no}</dd></div>
         </dl>
       )}
       {row.missing && <p className="proxyWarning">{t.missing}</p>}
       {paused && <p>{t.paused}</p>}
+      {row.phase === "running" && row.options.autoRecover && row.recoveryAvailable === false &&
+        <p className="proxyWarning">{t.guardUnavailable}</p>}
       {row.needsReconnect && <p className="proxyWarning">{t.reconnect}</p>}
       {row.adopted && (
         <div className="proxyGroup proxyAdoption">

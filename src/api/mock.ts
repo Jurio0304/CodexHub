@@ -1531,16 +1531,22 @@ export const mockApi: CodexHubApi = {
   listProxyTunnels: async () => clone([...mockTunnels.values()]),
   // Simulated inventories never inspect native processes or take over a real tunnel.
   refreshProxyTunnels: async (_hostIds) => clone([...mockTunnels.values()]),
-  previewProxyTunnel: async (hostId, remotePort) => ({
-    managed: mockTunnels.get(hostId)?.enabled ?? false,
-    legacy: false,
-    legacyListening: false,
-    portAvailable: true,
-    launcherReady: true,
-    localPort: 7890,
-    remotePort: remotePort ?? 48123,
-    latencyMs: 24
-  }),
+  previewProxyTunnel: async (hostId, remotePort) => {
+    const existing = mockTunnels.get(hostId);
+    const port = remotePort ?? existing?.remotePort ?? 48123;
+    const active = existing?.phase === "running" && existing.remotePort === port;
+    return {
+      managed: existing?.enabled ?? false,
+      legacy: false,
+      legacyListening: false,
+      portAvailable: !active,
+      portOwner: active ? "active" : "free",
+      launcherReady: true,
+      localPort: 7890,
+      remotePort: port,
+      latencyMs: 24
+    };
+  },
   setProxyTunnel: async (hostId, action, options) => {
     const last = mockTunnels.get(hostId);
     if (action === "detach") {
@@ -1548,7 +1554,7 @@ export const mockApi: CodexHubApi = {
       // A detached host has no saved tunnel. Its next manual start uses fresh defaults.
       mockTunnels.delete(hostId);
       return {
-        hostId, options: { remotePort: null, autoReconnect: true, restoreOnStartup: true },
+        hostId, options: { remotePort: null, autoReconnect: true, autoRecover: true, restoreOnStartup: true },
         remotePort: null, localPort: null, connections: 0, bytesUp: 0, bytesDown: 0,
         phase: "off", enabled: false, adopted: false, legacy: false, needsReconnect: false,
         latencyMs: null, retries: 0, retryInSecs: null, message: null

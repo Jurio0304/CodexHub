@@ -1,4 +1,8 @@
-use super::{host, remote, store, takeover, transport, Hub, Phase, Saved, Slot, Status};
+use super::{
+    host,
+    recovery::{self, PortOwner},
+    remote, store, takeover, transport, Hub, Phase, Saved, Slot, Status,
+};
 use crate::{
     basic_log, jobs, reload_remote_codex_processes, AppServices, AppState, RemoteCodexReloadMode,
     RemoteCodexReloadStatus, TaskLogLevel, TaskRun, TaskStatus,
@@ -13,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct Journal {
     state: Arc<AppServices>,
     task: Option<TaskRun>,
+    automatic: bool,
 }
 
 impl Journal {
@@ -20,18 +25,52 @@ impl Journal {
         Self {
             state: state.services.clone(),
             task: None,
+            automatic: false,
         }
     }
     pub fn new(state: &AppState, task: TaskRun) -> Self {
         Self {
             state: state.services.clone(),
             task: Some(task),
+            automatic: false,
+        }
+    }
+    // An automatic reconnect runs after the original Start task has already finished.
+    fn recovery(&mut self, cfg: &Saved) -> Result<(), String> {
+        if self.task.is_none() {
+            let h = host(&self.state.paths, &cfg.host_id)?;
+            self.task = Some(jobs::begin_task(
+                &self.state.task_store,
+                self.state.task_event_sink.as_ref(),
+                &format!("proxy-{}", uuid::Uuid::new_v4().simple()),
+                &cfg.host_id,
+                &h.name,
+                "Codex proxy · Recovery",
+            )?);
+            self.automatic = true;
+        }
+        Ok(())
+    }
+
+    fn note(&mut self, message: &str) {
+        if let Some(task) = self.task.as_mut() {
+            // Bound an outage with many retries to a single, redacted audit trail.
+            if task.logs.len() >= 24 || task.logs.last().is_some_and(|log| log.message == message) {
+                return;
+            }
+            task.logs.push(basic_log(
+                &task.id,
+                task.logs.len() + 1,
+                TaskLogLevel::Info,
+                message,
+            ));
         }
     }
     pub fn finish(&mut self, status: TaskStatus, message: &str) {
         let Some(mut task) = self.task.take() else {
             return;
         };
+        self.automatic = false;
         let level = match status {
             TaskStatus::Success => TaskLogLevel::Info,
             TaskStatus::Failed => TaskLogLevel::Error,
@@ -157,10 +196,19 @@ impl Job {
                 self.failed(&error);
                 return;
             }
-            self.journal.finish(
-                TaskStatus::ManualRequired,
-                &format!("{error} Automatic reconnection scheduled."),
-            );
+            if !self.journal.automatic {
+                self.journal.finish(
+                    TaskStatus::ManualRequired,
+                    &format!("{error} Automatic reconnection scheduled."),
+                );
+            }
+            if self.cfg.adoption.is_none() {
+                if let Err(e) = self.journal.recovery(&self.cfg) {
+                    self.failed(&e);
+                    return;
+                }
+                self.journal.note(&error);
+            }
             retries = retries.saturating_add(1);
             for left in (1..=backoff(retries)).rev() {
                 self.update(|s| {
@@ -185,6 +233,7 @@ impl Job {
         self.update(|s| {
             s.local_port = Some(link.upstream);
             s.latency_ms = Some(latency);
+            s.recovery_available = Some(link.receipt.is_some());
             s.message = None;
         });
         self.complete(false, manual);
@@ -370,45 +419,103 @@ impl Job {
         Ok(manual)
     }
 
+    async fn resolve_port(
+        &mut self,
+        cfg: &mut Saved,
+        mut info: remote::Inspection,
+    ) -> Result<remote::Inspection, String> {
+        if info.port_available {
+            return Ok(info);
+        }
+        self.update(|s| s.message = Some(recovery::CHECKING.into()));
+        let paths = self.hub.paths.clone();
+        let previous = cfg.clone();
+        let seen = blocking(move || recovery::inspect(&paths, &previous)).await?;
+        if self.cancel.is_cancelled() {
+            return Err("Cancelled.".into());
+        }
+        match port_decision(
+            seen.owner,
+            cfg.options.auto_recover,
+            cfg.options.remote_port.is_none(),
+        ) {
+            PortDecision::Wait => return Err(recovery::WAIT.into()),
+            PortDecision::Protect => return Err(recovery::PROTECTED.into()),
+            PortDecision::Recover => {
+                self.journal.recovery(cfg)?;
+                self.journal.note(
+                    "Matched the previous authenticated tunnel. Its local SSH process has exited.",
+                );
+                self.update(|s| s.message = Some(recovery::RELEASING.into()));
+                let paths = self.hub.paths.clone();
+                let previous = cfg.clone();
+                let cancel = self.cancel.clone();
+                blocking(move || {
+                    validate_target(&paths, &previous)?;
+                    recovery::reclaim(&paths, &previous, &seen, &cancel)
+                })
+                .await?;
+                self.journal.note(recovery::RECONNECTING);
+                self.update(|s| s.message = Some(recovery::RECONNECTING.into()));
+            }
+            PortDecision::Choose => {
+                for _ in 0..3 {
+                    cfg.port = store::random_port();
+                    let (alias, port) = (cfg.alias.clone(), cfg.port);
+                    info = blocking(move || remote::inspect(&alias, port)).await?;
+                    if info.port_available {
+                        return Ok(info);
+                    }
+                }
+                return Err(recovery::PROTECTED.into());
+            }
+            PortDecision::Free => {}
+        }
+        // Reinspect after release. A different listener may have won the bind race.
+        let (alias, port) = (cfg.alias.clone(), cfg.port);
+        let info = blocking(move || remote::inspect(&alias, port)).await?;
+        if !info.port_available {
+            return Err(recovery::PROTECTED.into());
+        }
+        Ok(info)
+    }
+
     async fn connect(&mut self) -> Result<(transport::Connection, u64, bool), String> {
+        let hub = self.hub.clone();
         let _permit = tokio::select! {
             _=self.cancel.cancelled()=>return Err("Cancelled.".into()),
-            permit=self.hub.parallel.acquire()=>permit.map_err(|_|"Tunnel manager stopped.")?,
+            permit=hub.parallel.acquire()=>permit.map_err(|_|"Tunnel manager stopped.")?,
         };
         let mut cfg = self.cfg.clone();
         let paths = self.hub.paths.clone();
-        let (secret, ports, port, legacy) = blocking(move || {
-            validate_target(&paths, &cfg)?;
+        let target = cfg.clone();
+        let (ports, info) = blocking(move || {
+            validate_target(&paths, &target)?;
             let ports = transport::local_ports(&paths)?;
-            let mut info = remote::inspect(&cfg.alias, cfg.port)?;
+            let info = remote::inspect(&target.alias, target.port)?;
             if !info.launcher_ready {
                 return Err(
                     "Install Codex in ~/.local/bin and check the login shell PATH first.".into(),
                 );
             }
-            if cfg.options.remote_port.is_none() {
-                for _ in 0..3 {
-                    if info.port_available {
-                        break;
-                    }
-                    cfg.port = store::random_port();
-                    info = remote::inspect(&cfg.alias, cfg.port)?;
-                }
-            }
-            if !info.port_available {
-                return Err(
-                    "Remote port is busy. Choose a free port or automatic allocation.".into(),
-                );
-            }
-            let secret = store::credential(&paths, &cfg.identity, !cfg.installed)?;
-            // Applying the launcher isolates legacy assignments. Only a live old listener
-            // on a separate port can still expose an unauthenticated proxy afterwards.
-            Ok((secret, ports, cfg.port, info.legacy_listening))
+            Ok((ports, info))
         })
         .await?;
-        self.cfg.port = port;
-        self.cfg.legacy = legacy;
+        let info = self.resolve_port(&mut cfg, info).await?;
+        if self.cancel.is_cancelled() {
+            return Err("Cancelled.".into());
+        }
+        if !info.launcher_ready {
+            return Err(
+                "Install Codex in ~/.local/bin and check the login shell PATH first.".into(),
+            );
+        }
+        self.cfg.port = cfg.port;
+        self.cfg.legacy = info.legacy_listening;
         self.commit()?;
+        let paths = self.hub.paths.clone();
+        let secret =
+            blocking(move || store::credential(&paths, &cfg.identity, !cfg.installed)).await?;
         let mut verified = None;
         let mut last_error = "No local proxy route succeeded.".to_string();
         for upstream in ports.into_iter().take(4) {
@@ -433,25 +540,50 @@ impl Job {
             }
         }
         let (mut link, latency) = verified.ok_or(last_error)?;
+        if let Some(receipt) = link.receipt.clone() {
+            let paths = self.hub.paths.clone();
+            let cfg = self.cfg.clone();
+            let credential = secret.clone();
+            let key =
+                blocking(move || recovery::register(&paths, &cfg, &receipt, &credential)).await?;
+            if self.cancel.is_cancelled() {
+                return Err("Cancelled.".into());
+            }
+            link.arm(&key, self.cfg.options.auto_recover).await?;
+        } else if self.cfg.options.auto_recover {
+            self.journal
+                .note("Tunnel guard unavailable. Forwarding continues without automatic release.");
+        }
         let cfg = self.cfg.clone();
         let paths = self.hub.paths.clone();
         // Save the pending installation first so a crash can always be recovered via Stop.
         let first_install = !self.cfg.installed;
         self.cfg.installed = true;
         self.commit()?;
-        let manual = blocking(move || {
+        let transaction = blocking(move || {
             validate_target(&paths, &cfg)?;
             let changed = remote::apply(&cfg.alias, cfg.port, &secret)?;
             Ok(changed && reload(&cfg.alias))
-        })
-        .await;
+        });
+        // A launcher reconciliation can outlast a heartbeat. Always await the transaction
+        // even when the SSH child disconnects, so its rollback/restore state stays accurate.
+        tokio::pin!(transaction);
+        let mut disconnected = false;
+        let manual = loop {
+            tokio::select! {
+                result=&mut transaction => break result,
+                _=sleep(transport::HEARTBEAT), if !disconnected && link.receipt.is_some() => {
+                    disconnected=link.pulse(self.cfg.options.auto_recover).await.is_err();
+                }
+            }
+        };
         // A positive owner mismatch guarantees this attempt made no remote changes.
         if first_install && manual.as_ref().is_err_and(|e| e == remote::FOREIGN) {
             self.cfg.installed = false;
             self.commit()?;
         }
         let manual = manual?;
-        if !link.alive() {
+        if disconnected || !link.alive() {
             return Err("SSH tunnel disconnected during configuration.".into());
         }
         Ok((link, latency, manual))
@@ -461,11 +593,16 @@ impl Job {
         let mut last = Instant::now();
         loop {
             let (up, down, connections) = link.relay.stats();
+            let mut recover = self.cfg.options.auto_recover;
             self.update(|s| {
+                recover = s.options.auto_recover;
                 s.bytes_up = up;
                 s.bytes_down = down;
                 s.connections = connections;
             });
+            if let Err(error) = link.pulse(recover).await {
+                return error;
+            }
             tokio::select! {
                 _=self.cancel.cancelled()=>return "Paused.".into(),
                 _=link.child.wait()=>return "SSH tunnel disconnected.".into(),
@@ -492,6 +629,25 @@ impl Job {
                 last = Instant::now();
             }
         }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum PortDecision {
+    Free,
+    Wait,
+    Protect,
+    Recover,
+    Choose,
+}
+
+fn port_decision(owner: PortOwner, enabled: bool, automatic: bool) -> PortDecision {
+    match owner {
+        PortOwner::Free => PortDecision::Free,
+        PortOwner::Active => PortDecision::Wait,
+        PortOwner::Recoverable if enabled => PortDecision::Recover,
+        _ if automatic => PortDecision::Choose,
+        _ => PortDecision::Protect,
     }
 }
 
@@ -542,7 +698,7 @@ fn terminal_failure(error: &str) -> bool {
         "The original proxy credential",
         "Host is no longer",
         "SSH alias is no longer",
-        "Remote port is busy",
+        recovery::PROTECTED,
         "The remote proxy needs",
     ]
     .iter()
@@ -552,6 +708,41 @@ fn terminal_failure(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_authenticated_receipts_with_policy_allow_release() {
+        for auto in [true, false] {
+            for enabled in [true, false] {
+                for owner in [
+                    PortOwner::Unknown,
+                    PortOwner::Protected,
+                    PortOwner::Active,
+                    PortOwner::Free,
+                    PortOwner::Recoverable,
+                ] {
+                    let decision = port_decision(owner, enabled, auto);
+                    assert_eq!(
+                        decision == PortDecision::Recover,
+                        owner == PortOwner::Recoverable && enabled
+                    );
+                    if owner == PortOwner::Active {
+                        assert_eq!(decision, PortDecision::Wait);
+                    }
+                    if owner == PortOwner::Unknown {
+                        assert_eq!(
+                            decision,
+                            if auto {
+                                PortDecision::Choose
+                            } else {
+                                PortDecision::Protect
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!terminal_failure(recovery::WAIT));
+        assert!(terminal_failure(recovery::PROTECTED));
+    }
     #[test]
     fn bounded_retries_ignore_configuration_conflicts() {
         assert_eq!(

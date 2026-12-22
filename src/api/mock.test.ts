@@ -5,9 +5,11 @@ import { unavailableWorkspaceApi } from "./workspace";
 
 test("mock proxy supports configuration, pause, resume and restore without SSH", async () => {
   const id = "mock-tunnel-host";
-  const options = { remotePort: 42000, autoReconnect: true, restoreOnStartup: false };
+  const options = { remotePort: 42000, autoReconnect: true, autoRecover: true, restoreOnStartup: false };
   expect((await mockApi.setProxyTunnel(id, "save", options)).phase).toBe("off");
   expect((await mockApi.setProxyTunnel(id, "start", options)).remotePort).toBe(42000);
+  expect((await mockApi.previewProxyTunnel(id, 42000)).portOwner).toBe("active");
+  expect((await mockApi.previewProxyTunnel(id, 42001)).portOwner).toBe("free");
   const refreshed = await mockApi.refreshProxyTunnels([id]);
   expect(refreshed.find((row) => row.hostId === id)?.phase).toBe("running");
   expect(refreshed.some((row) => row.adopted)).toBe(false);

@@ -43,6 +43,10 @@ New authenticated tunnels require a local unauthenticated HTTP CONNECT proxy on 
 
 The private proxy file belongs to the remote SSH user. Other processes with the same UID and administrators may read it. Existing terminal shells may retain previously exported variables until reopened. Creating a separate authenticated tunnel may leave an older forward accessible. Use **Stop** to restore the authenticated tunnel's previous settings before changing the SSH target or switching installations.
 
+Automatic release needs a dedicated, non-root Linux SSH login with one reverse forward, readable process metadata, a dedicated systemd session under cgroup v2, listener scope information from `ss`, abstract Unix sockets and Python support for `pidfd_open` and `pidfd_send_signal`. A missing capability, extra forwarding, an unrecognized session or a pre-upgrade tunnel disables automatic release for that connection. A fixed port stays protected when identity is uncertain. Automatic allocation may select a different port.
+
+The release preference applies to new tunnels and is sent over the current connection when changed. An unreachable helper retains the last policy it received. Recovery waits when it sees an active client, a proxy response, or an ambiguous local SSH process. SSH routing failures must clear before the desktop can reconnect. A successful proxy check verifies the authenticated route independently of the ChatGPT Remote WebSocket.
+
 Both tunnel types require CodexHub and the local proxy to stay running. **Minimize to tray** keeps forwarding active. **Quit** stops managed forwards. At the next launch, including **Launch at login**, CodexHub restores only enabled, unpaused tunnels with startup recovery selected.
 
 CodexHub never reads or writes local ChatGPT/Codex App private files, databases, sockets, caches, or IPC. The normal host-registration fallback still uses verified SSH aliases, copyable commands, and manual App settings steps.

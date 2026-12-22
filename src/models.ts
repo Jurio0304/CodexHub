@@ -69,6 +69,7 @@ export type NetworkProxyStatus = NetworkProxyStatusDto;
 export type ProxyOptions = {
   remotePort: number | null;
   autoReconnect: boolean;
+  autoRecover: boolean;
   restoreOnStartup: boolean;
 };
 export type ProxyAction = "start" | "stop" | "restart" | "pause" | "save" | "detach";
@@ -77,6 +78,7 @@ export type ProxyPreview = {
   legacy: boolean;
   legacyListening?: boolean;
   portAvailable: boolean;
+  portOwner: "free" | "active" | "recoverable" | "protected" | "unknown";
   launcherReady: boolean;
   localPort: number | null;
   remotePort: number;
@@ -85,6 +87,7 @@ export type ProxyPreview = {
 export type ProxyStatus = {
   hostId: string;
   adopted?: boolean;
+  recoveryAvailable?: boolean | null;
   options: ProxyOptions;
   enabled: boolean;
   phase: "off" | "starting" | "running" | "retrying" | "stopping" | "paused" | "error";

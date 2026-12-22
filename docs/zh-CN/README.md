@@ -17,7 +17,7 @@
   </p>
 
   <p>
-    <img alt="Release" src="https://img.shields.io/badge/release-v0.6.0-2563eb" />
+    <img alt="Release" src="https://img.shields.io/badge/release-v0.6.1-2563eb" />
     <img alt="License" src="https://img.shields.io/badge/license-MIT-16a34a" />
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20macOS%20%2B%20Linux-0078D4" />
     <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB" />
@@ -117,11 +117,11 @@ Linux 桌面应用需要：
 
 日常使用建议从本仓库的 Releases 页面下载最新 stable 构建。
 
-- Windows：下载并运行 `CodexHub_0.6.0_x64-setup.exe`。
-- macOS Apple Silicon：下载 `CodexHub_0.6.0_aarch64.dmg`，打开后将 `CodexHub.app` 移入 Applications。v0.6.0 macOS 资产仍为 unsigned/ad-hoc；首次打开时可能需要通过 Control-click > Open 或 Privacy & Security 手动允许。只信任从本仓库 Release 页面下载的文件。
+- Windows：下载并运行 `CodexHub_0.6.1_x64-setup.exe`。
+- macOS Apple Silicon：下载 `CodexHub_0.6.1_aarch64.dmg`，打开后将 `CodexHub.app` 移入 Applications。v0.6.1 macOS 资产仍为 unsigned/ad-hoc；首次打开时可能需要通过 Control-click > Open 或 Privacy & Security 手动允许。只信任从本仓库 Release 页面下载的文件。
 - `.app.tar.gz` 资产用于应用内更新；macOS 用户日常安装请使用 `.dmg`，不要手动解压 updater archive。
-- Linux Ubuntu/Debian x86_64：安装 `CodexHub_0.6.0_amd64.deb`。Linux 默认使用 macOS 风格界面，可在 Settings 切换；已验证的 Linux stable 构建会进入签名自动更新 feed。
-- Linux Ubuntu/Debian arm64：安装 `CodexHub_0.6.0_arm64.deb`。已验证的 Linux stable 构建会进入签名自动更新 feed。
+- Linux Ubuntu/Debian x86_64：安装 `CodexHub_0.6.1_amd64.deb`。Linux 默认使用 macOS 风格界面，可在 Settings 切换；已验证的 Linux stable 构建会进入签名自动更新 feed。
+- Linux Ubuntu/Debian arm64：安装 `CodexHub_0.6.1_arm64.deb`。已验证的 Linux stable 构建会进入签名自动更新 feed。
 - 如果 Settings 中检查更新失败，CodexHub 会弹出日志窗口，并把本次运行记录到 Tasks，方便后续回看。
 
 ## ⚡ 快速开始
@@ -166,6 +166,10 @@ Linux 桌面应用需要：
 2. 点击主机行的「诊断」，确认远端 Linux 主机支持 SSH 端口转发，具备 Python 3.6+、curl 和可用的 Codex 启动器。开启前核对端口，配置变更可能让远端 Codex 服务短暂重连。
 3. 新建隧道按主机独立认证，仅允许通过 443 端口访问 OpenAI、ChatGPT 及相关官方内容域名。代理变量由 Codex 启动器加载，子进程可能继承。请妥善保护同一远端账户下的文件。
 4. 点击主机名展开连接统计和恢复偏好。「暂停」保留远端配置，「关闭」恢复先前配置。若要在关闭窗口后继续转发，请选择「最小化到托盘」。
+
+新建的认证隧道默认开启「自动释放自身残留隧道」。每 30 秒通过原 SSH 连接发送一次心跳。连续 120 秒未收到心跳，或重连时发现原本机 SSH 进程已退出，都会触发核验。仅当确认属于本机、没有已连接的客户端且连续两次代理探测均超时，才会释放旧隧道。搭配「断线自动重连」可在原端口恢复转发。
+
+「诊断」只检查端口归属。旧版本创建的隧道、接管的隧道和归属不明的监听均会保留。远端缺少必要的进程或网络信息时仍可使用普通转发，详见[代理运行条件](../known-limitations.md#proxy-tunnels)。
 
 Windows 上，勾选主机后点击「刷新并接管所选」可接管兼容脚本维护的旧隧道。未勾选时会处理当前可见的所有主机。接管保留原端口和访问范围，其他用户仍可能使用原代理。要切换到独立认证，请先「解除接管」，再手动开启新隧道。
 
