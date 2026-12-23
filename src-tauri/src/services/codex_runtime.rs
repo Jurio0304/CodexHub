@@ -2,9 +2,10 @@ use crate::ssh;
 
 const REMOTE_CODEX_RELEASE_CLEANUP_TIMEOUT_MS: u64 = 360_000;
 
-// Every CodexHub path that mutates the remote runtime shares this lock with
-// cleanup. The complete owner record is published atomically with a hard link.
-pub(crate) const REMOTE_CODEX_RUNTIME_WRITER_LOCK_PRELUDE: &str = r###"set -u
+// The timeout probe needs exactly the writer's identity checks, without taking a lock.
+macro_rules! runtime_lock_readers {
+    () => {
+        r###"set -u
 codexhub_runtime_lock_root="$HOME"
 codexhub_runtime_lock_path="$codexhub_runtime_lock_root/.codexhub-runtime-cleanup.lock"
 codexhub_runtime_lock_proc=/proc
@@ -101,7 +102,14 @@ codexhub_runtime_lock_owner_activity() {
   esac
 }
 
-codexhub_runtime_prepare_lock_candidate() {
+"###
+    };
+}
+
+// Every runtime writer publishes the complete owner record atomically with a hard link.
+pub(crate) const REMOTE_CODEX_RUNTIME_WRITER_LOCK_PRELUDE: &str = concat!(
+    runtime_lock_readers!(),
+    r###"codexhub_runtime_prepare_lock_candidate() {
   codexhub_runtime_lock_uid=$(id -u 2>/dev/null) || return 1
   codexhub_runtime_lock_pid=$$
   codexhub_runtime_process_identity "$codexhub_runtime_lock_pid" || return 1
@@ -497,6 +505,9 @@ codexhub_runtime_lock_acquire
 codexhub_runtime_lock_status=$?
 case "$codexhub_runtime_lock_status" in
   0)
+    if [ "${codexhub_report_installer_owner:-no}" = yes ]; then
+      printf 'CODEXHUB_INSTALLER_OWNER=%s:%s:%s\n' "$codexhub_runtime_lock_uid" "$codexhub_runtime_lock_pid" "$codexhub_runtime_lock_starttime"
+    fi
     if ! codexhub_runtime_capture_locked_state; then
       if [ "${codexhub_runtime_allow_unverified_state:-no}" = yes ]; then
         codexhub_locked_runtime_floor=""
@@ -524,7 +535,50 @@ case "$codexhub_runtime_lock_status" in
     exit 75
     ;;
 esac
+"###
+);
+
+// Read-only. A dead, verified owner is reclaimable by the normal atomic acquisition.
+// Never remove a file or signal a process from a timeout check.
+const INSTALLER_EXIT_PROBE: &str = r###"
+codexhub_runtime_lock_uid=$(id -u) || exit 2
+[ "$(readlink -f "$HOME")" = "$HOME" ] && [ -d "$HOME" ] || exit 2
+codexhub_runtime_lock_root_real=$HOME
+[ -r /proc/self/stat ] && [ -r /proc/self/status ] || exit 2
+codexhub_runtime_lock_owner_activity "$1" "$2" "$3"
+case "$?" in
+  0) printf 'CODEXHUB_INSTALLER_STATE=running\n'; exit 0 ;;
+  1) ;;
+  *) exit 2 ;;
+esac
+for candidate in "$codexhub_runtime_lock_path" "$codexhub_runtime_lock_path".stale.*; do
+  [ -e "$candidate" ] || [ -L "$candidate" ] || continue
+  kind=fixed
+  [ "$candidate" = "$codexhub_runtime_lock_path" ] || kind=stale
+  codexhub_runtime_verify_lock_file "$candidate" "$kind" || exit 2
+  codexhub_runtime_lock_owner_activity "$codexhub_verified_lock_uid" "$codexhub_verified_lock_pid" "$codexhub_verified_lock_starttime"
+  case "$?" in
+    0) printf 'CODEXHUB_INSTALLER_STATE=other\n'; exit 0 ;;
+    1) ;;
+    *) exit 2 ;;
+  esac
+done
+printf 'CODEXHUB_INSTALLER_STATE=idle\n'
 "###;
+
+pub(crate) fn installer_exit_probe(owner: &str) -> Option<String> {
+    let mut fields = owner.split(':');
+    let uid = fields.next()?.parse::<u32>().ok()?;
+    let pid = fields.next()?.parse::<u32>().ok()?;
+    let start = fields.next()?.parse::<u64>().ok()?;
+    if pid == 0 || owner != format!("{uid}:{pid}:{start}") {
+        return None;
+    }
+    Some(format!(
+        "{}\nset -- {uid} {pid} {start}\n{INSTALLER_EXIT_PROBE}",
+        runtime_lock_readers!()
+    ))
+}
 
 pub(crate) fn with_remote_codex_runtime_writer_lock(script: &str) -> String {
     format!("{REMOTE_CODEX_RUNTIME_WRITER_LOCK_PRELUDE}\n{script}")
@@ -639,7 +693,7 @@ impl CodexReleaseCleanupResult {
     }
 }
 
-fn marker_value<'a>(stdout: &'a str, marker: &str) -> Result<Option<&'a str>, String> {
+pub(super) fn marker_value<'a>(stdout: &'a str, marker: &str) -> Result<Option<&'a str>, String> {
     let prefix = format!("{marker}=");
     let mut matches = stdout.lines().filter_map(|line| line.strip_prefix(&prefix));
     let first = matches.next().map(str::trim);
@@ -755,7 +809,8 @@ pub(crate) fn remote_version_floor_prelude(
         None => String::new(),
     };
     Ok(format!(
-        r###"codexhub_minimum_version='{minimum}'
+        r###"codexhub_report_installer_owner=yes
+codexhub_minimum_version='{minimum}'
 codexhub_minimum_current_version='{minimum_current}'
 codexhub_version_not_lower() {{
   before=$1
@@ -6768,6 +6823,57 @@ rm -rf "$root"
         assert_eq!(parsed.reason, "cleanup-lock-active");
         assert!(second.contains("CODEXHUB_TEST_CONCURRENT_CAPTURE=absent"));
         assert!(second.contains("CODEXHUB_TEST_CONCURRENT_QUARANTINE=present"));
+    }
+
+    #[test]
+    fn installer_exit_probe_checks_the_previous_process_and_all_writers_read_only() {
+        let probe = installer_exit_probe("1000:42:88")
+            .unwrap()
+            .replace("/proc", "$HOME/proc");
+        // Fake process records keep this independent of Linux /proc and the current UID.
+        let harness = r#"set -eu
+fixture=$(mktemp -d)
+HOME=$(readlink -f "$fixture")
+trap 'rm -rf "$fixture"' EXIT
+id() { echo 1000; }
+record() {
+  mkdir -p "$HOME/proc/$1"
+  printf 'Uid: 1000\n' >"$HOME/proc/$1/status"
+  printf '%s (sh) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %s\n' "$1" "$2" >"$HOME/proc/$1/stat"
+}
+probe() (
+  set +e
+  __PROBE__
+)
+record self 1
+record 42 88
+[ "$(probe)" = CODEXHUB_INSTALLER_STATE=running ]
+record 42 89
+[ "$(probe)" = CODEXHUB_INSTALLER_STATE=idle ]
+record 55 99
+lock="$HOME/.codexhub-runtime-cleanup.lock"
+printf 'CodexHub runtime cleanup lock v1\nuid=1000\npid=55\nstarttime=99\n' >"$lock"
+[ "$(probe)" = CODEXHUB_INSTALLER_STATE=other ]
+mv "$lock" "$lock.stale.1.2"
+[ "$(probe)" = CODEXHUB_INSTALLER_STATE=other ]
+record 55 100
+[ "$(probe)" = CODEXHUB_INSTALLER_STATE=idle ]
+[ -s "$lock.stale.1.2" ]
+printf 'bad lock\n' >"$lock"
+if probe; then exit 91; fi
+[ "$(cat "$lock")" = 'bad lock' ]
+"#
+        .replace("__PROBE__", &probe);
+        let result = match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(harness)
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("start installer probe fixture: {error}"),
+        };
+        assert!(result.status.success(), "{:?}", result);
     }
 
     #[test]

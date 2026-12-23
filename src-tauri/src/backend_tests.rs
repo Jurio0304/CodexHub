@@ -2222,7 +2222,7 @@ codexhub_test_sleep() {{ :; }}
             .find("export CODEX_RELEASE=\"$candidate_version\"")
             .expect("pin the official installer release");
         let official_run = CODEX_OFFICIAL_INSTALL_SCRIPT
-            .find("timeout 240 sh \"$tmp_dir/install.sh\"")
+            .find("timeout -k 5 240 sh \"$tmp_dir/install.sh\"")
             .expect("run pinned official installer");
         assert!(official_query < official_floor);
         assert!(official_floor < official_pin && official_pin < official_run);
@@ -2264,6 +2264,126 @@ codexhub_test_sleep() {{ :; }}
         assert!(npm_query < npm_floor && npm_floor < npm_install);
         assert!(!CODEX_REMOTE_NPM_MIRROR_SCRIPT.contains("npm install -g @openai/codex --prefix"));
         assert!(CODEX_REMOTE_NPM_MIRROR_SCRIPT.contains("CODEXHUB_INSTALL_METHOD=npm-mirror"));
+    }
+
+    #[test]
+    fn native_mirror_downloads_share_deadlines_and_report_only_terminal_timeouts() {
+        let script = CODEX_REMOTE_NATIVE_MIRROR_SCRIPT;
+        assert!(script.contains(r#""npmmirror Codex metadata" 15 120"#));
+        assert!(script.contains(r#""npmmirror Codex native package" 15 420"#));
+        let start = script.find("is_tls_cert_error() {").unwrap();
+        let end = script.find("looks_like_captive_portal() {").unwrap();
+        // Advance a fake monotonic clock inside timeout so no real client, timer or network runs.
+        let harness = r###"set -eu
+tmp_dir=$(mktemp -d)
+trap 'rm -f "$tmp_dir/download.err"; rmdir "$tmp_dir"' EXIT
+__DOWNLOAD_HELPERS__
+mirror_now() { echo "$clock"; }
+curl() { exit 90; }
+wget() { exit 91; }
+timeout() {
+  [ "$1 $2" = "-k 5" ] || exit 92
+  limit=$3
+  shift 3
+  case "$1:$*" in
+    curl:*" --max-time $limit "*" --speed-time 30 "*) ;;
+    wget:*" --read-timeout=30 "*) ;;
+    *) exit 93 ;;
+  esac
+  trace="$trace $1:$limit"
+  case " $* " in *" -k "*|*" --no-check-certificate "*) trace="$trace:tls" ;; esac
+  case "$scenario:$1" in
+    slow:curl) clock=$((clock+249)); return 0 ;;
+    retry:curl|expired:curl) clock=$((clock+30)); return 28 ;;
+    retry:wget) return 0 ;;
+    expired:wget) return 124 ;;
+    exhausted:curl) clock=$((clock+120)); return 28 ;;
+    tls:curl) [ "$2" != -k ] || return 0
+              clock=$((clock+7)); echo 'certificate verify failed' >&2; return 60 ;;
+    error:curl) echo 'certificate' >&2; return 22 ;;
+    *:wget) return 8 ;;
+    *) exit 94 ;;
+  esac
+}
+check() {
+  scenario=$1; trace=""; insecure_tls_fallback=no; result=0
+  echo "case $scenario $2"
+  download_file_url "$2" "$tmp_dir/out" yes "$scenario" 15 "$3" || result=$?
+  [ "$result" = "$4" ] && [ "$trace" = "$5" ] && [ "$insecure_tls_fallback" = "$6" ] ||
+    { echo "unexpected $result $trace $insecure_tls_fallback" >&2; exit 95; }
+}
+clock=1000
+mirror=https://registry.npmmirror.com/test
+check retry "$mirror" 120 0 ' curl:120 wget:90' no
+check slow "$mirror" 420 0 ' curl:420' no
+check error "$mirror" 120 8 ' curl:120 wget:120' no
+check tls "$mirror" 120 0 ' curl:120 curl:113:tls' yes
+check tls https://example.invalid/test 120 8 ' curl:120 wget:113' no
+echo 'expect timeouts'
+check expired "$mirror" 420 124 ' curl:420 wget:390' no
+check exhausted "$mirror" 120 124 ' curl:120' no
+"###
+        .replace("__DOWNLOAD_HELPERS__", &script[start..end]);
+        let output = match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(harness)
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("could not start native mirror fixture: {error}"),
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{}: {stdout} {stderr}",
+            output.status
+        );
+        let (ordinary, expired) = stdout.split_once("expect timeouts").unwrap();
+        let marker = "CODEXHUB_MIRROR_DOWNLOAD_TIMEOUT=yes";
+        assert!(!ordinary.contains(marker));
+        assert_eq!(expired.matches(marker).count(), 2);
+        assert_eq!(
+            stderr.matches("Codex mirror download timed out.").count(),
+            2
+        );
+    }
+
+    #[test]
+    fn official_installer_only_reports_quota_on_the_final_rate_limited_response() {
+        let script = CODEX_OFFICIAL_INSTALL_SCRIPT;
+        let start = script.find("release_query_failed() {").unwrap();
+        let end = script.find("if command -v curl").unwrap();
+        // Simulate curl headers and wget's indented response headers locally.
+        let fixture = r#"set -eu
+tmp_dir=$(mktemp -d)
+trap 'rm -f "$tmp_dir/release.headers"; rmdir "$tmp_dir"' EXIT
+__QUERY_FAILURE__
+check() {
+  printf '%b' "$1" >"$tmp_dir/release.headers"
+  status=0
+  out=$(release_query_failed 8 2>/dev/null) || status=$?
+  [ "$status" = "$2" ] && [ "$out" = "$3" ] || exit 91
+}
+marker=CODEXHUB_GITHUB_RATE_LIMIT=yes
+check 'HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\n' 22 "$marker"
+check '  HTTP/1.1 403 Forbidden\n  Retry-After: 15\n' 22 "$marker"
+check 'HTTP/2 429\n' 22 "$marker"
+check 'HTTP/1.1 200 Connection established\r\nX-RateLimit-Remaining: 0\r\nHTTP/2 403\r\n' 8 ''
+check 'HTTP/2 403\r\nX-RateLimit-Remaining: 8\r\n' 8 ''
+"#
+        .replace("__QUERY_FAILURE__", &script[start..end]);
+        let result = match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(fixture)
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("start GitHub response fixture: {error}"),
+        };
+        assert!(result.status.success(), "{:?}", result);
     }
 
     #[test]

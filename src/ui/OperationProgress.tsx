@@ -45,6 +45,15 @@ export type OperationStepPresentation = {
   summary: string;
 };
 
+export type ProcessScanStats = {
+  engine: string;
+  elapsed: string;
+  scans: number;
+  matched: number;
+  term: number;
+  kill: number;
+};
+
 export type OperationStepCopy = {
   historyStep: string;
   historyStepSummary: string;
@@ -52,22 +61,67 @@ export type OperationStepCopy = {
   unassignedStepSummary: string;
   skippedSummary: string;
   fallbackFailedSummary: string;
+  githubRateLimitSummary: string;
+  mirrorDownloadTimeoutSummary: string;
+  installerTimeoutReleasedSummary: string;
+  installerStillRunningSummary: string;
+  installerReleaseUnverifiedSummary: string;
+  rollbackUnverifiedSummary: string;
   runtimeLockActiveSummary: string;
   runtimeLockIdentitySummary: string;
   runtimeLockUnavailableSummary: string;
   runtimeFloorUnverifiedSummary: string;
+  processScanDeadline: string;
+  processScanSshTimeout: string;
+  processScanFailed: string;
+  processScanStages: Record<string, string>;
+  processScanStats: (stats: ProcessScanStats) => string;
   steps: Record<string, readonly [string, string]>;
 };
 
 export function runtimeWriterBlockSummary(copy: OperationStepCopy, summary: string): string | undefined {
   // Keep the writer rejection visible in both live progress and retained task history.
   const reasons: readonly (readonly [string, string])[] = [
+    ["The previous installer is still running on this host.", copy.installerStillRunningSummary],
+    ["Could not confirm that the previous installer released the runtime lock.", copy.installerReleaseUnverifiedSummary],
+    ["The previous runtime could not be restored safely.", copy.rollbackUnverifiedSummary],
     ["Another verified CodexHub runtime operation is active.", copy.runtimeLockActiveSummary],
     ["The CodexHub runtime lock identity could not be verified safely.", copy.runtimeLockIdentitySummary],
     ["The CodexHub runtime lock could not be acquired.", copy.runtimeLockUnavailableSummary],
     ["The locked Codex runtime floor could not be verified safely.", copy.runtimeFloorUnverifiedSummary]
   ];
   return reasons.find(([message]) => summary.includes(message))?.[1];
+}
+
+// A blocked writer takes priority over any preceding download error.
+export function installerFailureSummary(copy: OperationStepCopy, summary: string): string | undefined {
+  const block = runtimeWriterBlockSummary(copy, summary);
+  if (block) return block;
+  if (summary.includes("The previous installer timed out and released the runtime lock.")) return copy.installerTimeoutReleasedSummary;
+  if (summary.includes("Codex mirror download timed out.")) return copy.mirrorDownloadTimeoutSummary;
+  if (summary.includes("GitHub API rate limit exceeded.")) return copy.githubRateLimitSummary;
+  return undefined;
+}
+
+// Only the process step and its preview carry this bounded diagnostic suffix.
+const processScanSuffix = /(?:^| )Process scan \[engine=(python|shell), stage=(preview|before-term|after-term|after-kill|confirm-empty|complete), scans=(\d{1,6}), matched=(\d{1,6}), term=(\d{1,6}), kill=(\d{1,6}), elapsedMs=(\d{1,9})\]\.$/;
+
+export function processScanSummary(copy: OperationStepCopy, message: string, failed: boolean): string | undefined {
+  const timeout = !failed ? undefined
+    : /(?:^|\. )Remote process scan reached its deadline\.(?: |$)/.test(message) ? copy.processScanDeadline
+    : /(?:^|\. )SSH timed out during the process scan\.(?: |$)/.test(message) ? copy.processScanSshTimeout
+    : undefined;
+  const match = processScanSuffix.exec(message);
+  if (!match) return timeout;
+
+  const [, engine, stage, scans, matched, term, kill, elapsedMs] = match;
+  const stats = copy.processScanStats({
+    engine: engine === "python" ? "Python" : "Shell",
+    elapsed: Number(elapsedMs) < 1000 ? Number(elapsedMs) + " ms" : Number(elapsedMs) / 1000 + " s",
+    scans: Number(scans), matched: Number(matched), term: Number(term), kill: Number(kill)
+  });
+  if (!failed) return stats;
+  return [timeout ?? copy.processScanFailed, copy.processScanStages[stage], stats].join(" · ");
 }
 
 export function operationStepPresentation(copy: { codexOperation: OperationStepCopy }, step: TaskStep): OperationStepPresentation {
@@ -79,12 +133,16 @@ export function operationStepPresentation(copy: { codexOperation: OperationStepC
   }
   const known = copy.codexOperation.steps[step.stepId];
   const title = known?.[0] ?? step.stepId.replace(/[-_]+/g, " ");
-  const writerBlock = runtimeWriterBlockSummary(copy.codexOperation, step.summary);
-  if (writerBlock) return { title, summary: writerBlock };
+  const method = ["official-installer", "remote-native-mirror", "remote-npm-mirror", "local-upload"].includes(step.stepId);
   let summary = known?.[1] ?? step.summary;
-  if (step.status === "skipped") summary = copy.codexOperation.skippedSummary;
-  if (step.status === "failed" && ["official-installer", "remote-native-mirror", "remote-npm-mirror", "local-upload"].includes(step.stepId)) {
-    summary = copy.codexOperation.fallbackFailedSummary;
+  if (step.status === "skipped") {
+    summary = runtimeWriterBlockSummary(copy.codexOperation, step.summary) ?? copy.codexOperation.skippedSummary;
+  } else if (step.stepId === "process-impact" && (step.status === "failed" || step.status === "success")) {
+    summary = processScanSummary(copy.codexOperation, step.summary, step.status === "failed") ?? summary;
+  } else if (step.status === "failed" && (method || step.stepId === "final-verification")) {
+    summary = installerFailureSummary(copy.codexOperation, step.summary) ?? (method ? copy.codexOperation.fallbackFailedSummary : summary);
+  } else if (step.status === "failed") {
+    summary = runtimeWriterBlockSummary(copy.codexOperation, step.summary) ?? summary;
   }
   return { title, summary };
 }

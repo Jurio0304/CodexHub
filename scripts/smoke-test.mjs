@@ -121,7 +121,7 @@ for (const file of requiredFiles) {
 }
 
 const packageJson = JSON.parse(read("package.json"));
-if (packageJson.version !== "0.6.1") fail("package version should be 0.6.1");
+if (packageJson.version !== "0.6.2") fail("package version should be 0.6.2");
 for (const script of ["tauri", "dev", "dev:web", "dev:mock", "build", "build:tauri", "build:tauri:dev", "build:linux:release", "build:linux:updater", "build:macos:release", "build:macos:updater", "build:installer:nsis", "build:installer:nsis:updater", "build:installer:nsis:dev", "build:installer:msi", "build:installer:msi:dev", "release:portable", "release:portable:dev", "release:updater-feed", "release:linux-updater-feed", "release:macos-updater-feed", "validate:release", "validate:release:dev", "audit:public", "smoke", "smoke:mock", "test"]) {
   if (!packageJson.scripts?.[script]) fail(`missing package script ${script}`);
 }
@@ -152,11 +152,11 @@ const devTauriConfig = JSON.parse(read("src-tauri/tauri.dev.conf.json"));
 const updaterTauriConfig = JSON.parse(read("src-tauri/tauri.updater.conf.json"));
 if (tauriConfig.productName !== "CodexHub") fail("stable productName should be CodexHub");
 if (tauriConfig.identifier !== "app.codexhub.desktop") fail("stable identifier should be app.codexhub.desktop");
-if (tauriConfig.version !== "0.6.1") fail("stable Tauri version should be 0.6.1");
+if (tauriConfig.version !== "0.6.2") fail("stable Tauri version should be 0.6.2");
 if (tauriConfig.app?.windows?.[0]?.title !== "CodexHub") fail("stable window title should be CodexHub");
 if (devTauriConfig.productName !== "CodexHub Dev") fail("dev productName should be CodexHub Dev");
 if (devTauriConfig.identifier !== "dev.codexhub.desktop") fail("dev identifier should be dev.codexhub.desktop");
-if (devTauriConfig.version !== "0.6.1") fail("dev Tauri version should be 0.6.1");
+if (devTauriConfig.version !== "0.6.2") fail("dev Tauri version should be 0.6.2");
 if (devTauriConfig.app?.windows?.[0]?.title !== "CodexHub Dev") fail("dev window title should be CodexHub Dev");
 if (tauriConfig.identifier === devTauriConfig.identifier) fail("stable and dev identifiers must differ for app data isolation");
 if (tauriConfig.identifier?.endsWith(".app")) fail("Tauri identifier should not end with .app");
@@ -272,7 +272,7 @@ for (const workflowPath of [
     fail("Windows release metadata fetch must brace the PowerShell tag variable before the refspec colon");
   }
   const guards = [
-    'default: "v0.6.1"',
+    'default: "v0.6.2"',
     isWindowsWorkflow ? "$tag = $tag.Trim()" : 'process.env.INPUT_TAG ?? "").trim()',
     isWindowsWorkflow ? '$expectedTag = "v$($packageJson.version)"' : 'EXPECTED_TAG="v$VERSION"',
     'git fetch --force origin "refs/tags/',
@@ -283,7 +283,7 @@ for (const workflowPath of [
   if (metadataBlocks === 0) fail(`${workflowPath} should resolve release metadata`);
   for (const guard of guards) {
     const guardCount = workflow.split(guard).length - 1;
-    if (guard === 'default: "v0.6.1"' ? guardCount !== 1 : guardCount !== metadataBlocks) {
+    if (guard === 'default: "v0.6.2"' ? guardCount !== 1 : guardCount !== metadataBlocks) {
       fail(`${workflowPath} should apply every release metadata guard: ${guard}`);
     }
   }
@@ -293,9 +293,9 @@ const requiredText = [
   [readme, "CodexHub is a desktop control console"],
   [zhReadme, "通用桌面控制台，支持 Windows、macOS 和 Linux"],
   [readme, "latest stable build"],
-  [readme, "CodexHub_0.6.1_aarch64.dmg"],
-  [readme, "CodexHub_0.6.1_amd64.deb"],
-  [readme, "CodexHub_0.6.1_arm64.deb"],
+  [readme, "CodexHub_0.6.2_aarch64.dmg"],
+  [readme, "CodexHub_0.6.2_amd64.deb"],
+  [readme, "CodexHub_0.6.2_arm64.deb"],
   [readme, "update checks fail"],
   [zhReadme, "检查更新失败"],
   [readme, "Use Workspace Terminal, Files, Split, and Transfers"],
@@ -519,7 +519,7 @@ for (const token of [
   "validate_local_codex_native_package",
   "validate_codex_native_archive_listing",
   "package/vendor/{target}/bin/codex",
-  "return validation_output.unwrap_or(download_output)"
+  "return InstallAttempt::plain(validation_output.unwrap_or(download_output))"
 ]) {
   if (!rustBackend.includes(token)) fail(`missing local upload Codex fallback token: ${token}`);
 }
@@ -1176,7 +1176,7 @@ const reloadLoggingSource = rustProfileOperations.match(
 )?.[0] ?? "";
 if (!reloadLoggingSource.includes("logs.push(basic_log(")) fail("remote reload logs must persist only a structured local summary");
 if (reloadLoggingSource.includes("command_log(")) fail("remote reload logs must not persist raw SSH command/stdout/stderr");
-const writerLockStart = rustCodexRuntime.indexOf("pub(crate) const REMOTE_CODEX_RUNTIME_WRITER_LOCK_PRELUDE");
+const writerLockStart = rustCodexRuntime.indexOf("macro_rules! runtime_lock_readers");
 const runtimeScriptStart = rustCodexRuntime.indexOf("pub(crate) const REMOTE_CODEX_RUNTIME_RECONCILE_SCRIPT");
 const cleanupScriptStart = rustCodexRuntime.indexOf("pub(crate) const REMOTE_CODEX_RELEASE_CLEANUP_SCRIPT");
 const cleanupFunctionStart = rustCodexRuntime.indexOf("pub(crate) fn remote_codex_release_cleanup_script");
@@ -1187,6 +1187,9 @@ const writerLockSource = rustCodexRuntime.slice(writerLockStart, runtimeScriptSt
 const runtimeReconcileScriptSource = rustCodexRuntime.slice(runtimeScriptStart, cleanupScriptStart);
 const releaseCleanupScriptSource = rustCodexRuntime.slice(cleanupScriptStart, cleanupFunctionStart);
 for (const token of [
+  "pub(crate) const REMOTE_CODEX_RUNTIME_WRITER_LOCK_PRELUDE",
+  "runtime_lock_readers!()",
+  "CODEXHUB_INSTALLER_OWNER=",
   'codexhub_runtime_lock_path="$codexhub_runtime_lock_root/.codexhub-runtime-cleanup.lock"',
   "codexhub_runtime_process_identity()",
   'ln "$codexhub_runtime_lock_candidate" "$codexhub_runtime_lock_path"',

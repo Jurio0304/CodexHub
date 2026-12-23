@@ -12,6 +12,7 @@ const textExtensions = new Set([
   ".md",
   ".mjs",
   ".ps1",
+  ".py",
   ".rs",
   ".toml",
   ".ts",

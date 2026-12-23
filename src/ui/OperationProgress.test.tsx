@@ -1,8 +1,9 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { uiCopy } from "../App";
-import type { TaskLog, TaskStep, TaskStepStatus } from "../models";
+import { BatchCodexProcessConfirmModal, TasksView, uiCopy } from "../App";
+import type { TaskLog, TaskRun, TaskStep, TaskStepStatus } from "../models";
+import { FeedbackProvider } from "./feedback";
 import {
   OperationProgressModal,
   OperationProgressPanel,
@@ -68,8 +69,77 @@ function step(status: TaskStepStatus, stepId: string = status): TaskStep {
   };
 }
 
+const scanStats = "Process scan [engine=python, stage=complete, scans=6, matched=2, term=2, kill=0, elapsedMs=2205].";
+
+test("process checks show peak matches and signal counts only on the completed scan step", () => {
+  const scan = { ...step("success", "process-impact"), summary: `Finished. ${scanStats}` };
+  expect(operationStepPresentation(uiCopy.en, scan).summary).toBe("Python · 2.205 s · 6 scans · peak matches 2 · TERM 2 / KILL 0");
+  expect(operationStepPresentation(uiCopy.zh, scan).summary).toBe("Python · 2.205 s · 扫描 6 次 · 最多匹配 2 个进程 · TERM 2 / KILL 0");
+  for (const localized of [uiCopy.en, uiCopy.zh]) {
+    const ordinary = localized.codexOperation.steps["process-impact"][1];
+    expect(operationStepPresentation(localized, { ...scan, status: "running" }).summary).toBe(ordinary);
+    expect(operationStepPresentation(localized, { ...scan, summary: scanStats.replace("term=2", "term=-1") }).summary).toBe(ordinary);
+    expect(operationStepPresentation(localized, { ...scan, summary: scanStats + " unrelated text" }).summary).toBe(ordinary);
+    expect(operationStepPresentation(localized, { ...scan, stepId: "preparation" }).summary).toBe(localized.codexOperation.steps.preparation[1]);
+  }
+});
+
+test("remote deadlines include the last verified scan stage in progress and task history", () => {
+  const summary = "Remote process scan reached its deadline. " + scanStats.replace("stage=complete", "stage=confirm-empty");
+  const check = { ...step("failed", "process-impact"), summary };
+  for (const localized of [uiCopy.en, uiCopy.zh]) {
+    const detail = operationStepPresentation(localized, check).summary;
+    expect(detail).toContain(localized.codexOperation.processScanDeadline);
+    expect(detail).toContain(localized.codexOperation.processScanStages["confirm-empty"]);
+    expect(detail).toContain("2.205 s");
+  }
+  render(
+    <FeedbackProvider>
+      <TasksView
+        copy={uiCopy.zh}
+        hasMore={false}
+        loadingMore={false}
+        mockMode={false}
+        requestedTaskId={null}
+        tasks={[{
+          id: "task-1", hostId: "alpha", hostName: "Alpha", status: "failed", action: "Update Codex",
+          startedAt: "2026-07-13T08:00:00Z", endedAt: "2026-07-13T08:00:03Z", logs: [], steps: [check],
+          summary: `Update Codex was not started on alpha: ${summary} Retry.`
+        }]}
+        onClearTaskHistory={async () => 0}
+        onLoadMore={async () => undefined}
+        onRequestHandled={vi.fn()}
+        onTaskViewed={vi.fn()}
+      />
+    </FeedbackProvider>
+  );
+  expect(screen.getByText(operationStepPresentation(uiCopy.zh, check).summary)).toBeInTheDocument();
+});
+
+test("SSH timeout retains its own cause in a failed preview without enabling updates", () => {
+  const message = "SSH timed out during the process scan.";
+  render(
+    <BatchCodexProcessConfirmModal
+      copy={uiCopy.zh} hosts={[]} onCancel={vi.fn()} onConfirm={vi.fn()}
+      request={{ requestId: "batch", preview: { requestId: "batch", results: [
+        { hostAlias: "alpha", ok: false, message, processes: [] }
+      ] } }}
+    />
+  );
+  expect(screen.getByText(uiCopy.zh.codexOperation.processScanSshTimeout)).toBeVisible();
+  expect(screen.getByRole("checkbox")).toBeDisabled();
+  const summary = `${message} Process scan [engine=shell, stage=after-kill, scans=5, matched=2, term=2, kill=1, elapsedMs=90].`;
+  const detail = operationStepPresentation(uiCopy.en, { ...step("failed", "process-impact"), summary }).summary;
+  expect(detail).toContain(uiCopy.en.codexOperation.processScanSshTimeout);
+  expect(detail).toContain("After KILL · Shell · 90 ms");
+  expect(detail).toContain("TERM 2 / KILL 1");
+});
+
 test.each([
+  ["The previous installer is still running on this host.", "installerStillRunningSummary"],
+  ["Could not confirm that the previous installer released the runtime lock.", "installerReleaseUnverifiedSummary"],
   ["Another verified CodexHub runtime operation is active.", "runtimeLockActiveSummary"],
+  ["The previous runtime could not be restored safely.", "rollbackUnverifiedSummary"],
   ["The CodexHub runtime lock identity could not be verified safely.", "runtimeLockIdentitySummary"],
   ["The CodexHub runtime lock could not be acquired.", "runtimeLockUnavailableSummary"],
   ["The locked Codex runtime floor could not be verified safely.", "runtimeFloorUnverifiedSummary"]
@@ -91,6 +161,49 @@ test.each([
     expect(runtimeWriterBlockSummary(localized.codexOperation, `Update stopped on alpha: ${reason}`))
       .toBe(localized.codexOperation[field]);
   }
+});
+
+test.each([
+  ["official-installer", "GitHub API rate limit exceeded.", "githubRateLimitSummary"],
+  ["remote-native-mirror", "Codex mirror download timed out.", "mirrorDownloadTimeoutSummary"],
+  ["remote-npm-mirror", "The previous installer timed out and released the runtime lock.", "installerTimeoutReleasedSummary"]
+] as const)("recoverable installer failures stay scoped to the failed step: %s", (id, reason, field) => {
+  for (const localized of [uiCopy.en, uiCopy.zh]) {
+    const presentation = (status: TaskStepStatus, stepId: string) => operationStepPresentation(localized, {
+      ...step(status, stepId), summary: `${reason} Trying the next method.`
+    });
+    expect(presentation("failed", id).summary).toBe(localized.codexOperation[field]);
+    expect(presentation("success", id).summary).toBe(localized.codexOperation.steps[id][1]);
+    expect(presentation("skipped", id).summary).toBe(localized.codexOperation.skippedSummary);
+    expect(presentation("failed", "preparation").summary).toBe(localized.codexOperation.steps.preparation[1]);
+    expect(runtimeWriterBlockSummary(localized.codexOperation, reason)).toBeUndefined();
+  }
+});
+
+test("task history prioritizes the blocked installer over a timeout only for failed maintenance", () => {
+  const task: TaskRun = {
+    id: "maintenance", hostId: "alpha", hostName: "Alpha", status: "failed", action: "Update Codex",
+    startedAt: "2026-07-13T08:00:00Z", endedAt: "2026-07-13T08:00:03Z", logs: [], steps: [],
+    summary: "Codex mirror download timed out. The previous installer is still running on this host."
+  };
+  render(
+    <FeedbackProvider>
+      <TasksView
+        copy={uiCopy.zh}
+        hasMore={false}
+        loadingMore={false}
+        mockMode={false}
+        requestedTaskId={null}
+        tasks={[task, { ...task, id: "recovered", status: "success" }, { ...task, id: "probe", action: "Probe remote system" }]}
+        onClearTaskHistory={async () => 0}
+        onLoadMore={async () => undefined}
+        onRequestHandled={vi.fn()}
+        onTaskViewed={vi.fn()}
+      />
+    </FeedbackProvider>
+  );
+  expect(screen.getByText(uiCopy.zh.codexOperation.installerStillRunningSummary)).toBeInTheDocument();
+  expect(screen.queryByText(uiCopy.zh.codexOperation.mirrorDownloadTimeoutSummary)).not.toBeInTheDocument();
 });
 
 test("the final upload failure does not promise another installation method", () => {

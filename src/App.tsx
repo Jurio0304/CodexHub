@@ -108,13 +108,15 @@ import {
   OperationProgressModal,
   OperationProgressPanel,
   finalizeOperationProgressHost,
+  installerFailureSummary,
   mergeOperationProgressHost,
   settleOperationStepsAfterFailure,
   type OperationOverallStatus,
   type OperationProgressCopy,
   type OperationProgressHost,
+  type ProcessScanStats,
   operationStepPresentation,
-  runtimeWriterBlockSummary
+  processScanSummary
 } from "./ui/OperationProgress";
 
 // Workspace pulls in the files and terminal controllers only after its
@@ -934,6 +936,19 @@ export const uiCopy = {
       batchProcessAutoContinue: "Continues automatically",
       batchProcessNoImpact: "No running managed-release process; this host will continue automatically.",
       batchProcessUnavailable: "Process identity could not be verified; this host will fail without starting installation or update.",
+      processScanDeadline: "The remote process scan timed out. Installation did not start.",
+      processScanSshTimeout: "SSH timed out during the process scan. Installation did not start.",
+      processScanFailed: "Process verification failed. Installation did not start.",
+      processScanStages: {
+        preview: "Preview",
+        "before-term": "Before TERM",
+        "after-term": "After TERM",
+        "after-kill": "After KILL",
+        "confirm-empty": "Checking for remaining processes",
+        complete: "Final check"
+      },
+      processScanStats: ({ engine, elapsed, scans, matched, term, kill }: ProcessScanStats) =>
+        `${engine} · ${elapsed} · ${scans} scan${scans === 1 ? "" : "s"} · peak matches ${matched} · TERM ${term} / KILL ${kill}`,
       batchProcessUnknown: "At least one process could not be safely classified. CodexHub will not stop processes on this host.",
       batchProcessReconnectWarning: "Stopping Codex App services or proxies temporarily disconnects this host. Reconnect after the update to use the new version.",
       batchProcessDeclined: "Unselected hosts will fail without remote mutation. Exit their related processes manually, then retry.",
@@ -954,6 +969,12 @@ export const uiCopy = {
       hostSelector: "Host progress",
       skippedSummary: "This step was skipped.",
       fallbackFailedSummary: "This installation method failed. Expand its log for details.",
+      githubRateLimitSummary: "GitHub's API rate limit blocked the Codex release lookup.",
+      mirrorDownloadTimeoutSummary: "The Codex mirror download timed out. Check the host's connection to the mirror.",
+      installerTimeoutReleasedSummary: "The installer timed out. CodexHub confirmed that the installation lock is free.",
+      installerStillRunningSummary: "The previous installer for this task is still running on the host. CodexHub stopped further attempts. Wait for it to finish before retrying.",
+      installerReleaseUnverifiedSummary: "CodexHub stopped further attempts because it could not confirm that the previous installer released the lock. Check the host before retrying.",
+      rollbackUnverifiedSummary: "CodexHub could not verify recovery of the previous version. Installation stopped. Check the host's active Codex version before retrying.",
       runtimeLockActiveSummary: "Another CodexHub runtime operation is active on this host. Installation stopped; wait for it to finish, then retry.",
       runtimeLockIdentitySummary: "The remote installation lock owner could not be verified. Installation stopped; review the task log before retrying.",
       runtimeLockUnavailableSummary: "The remote installation lock could not be acquired. Installation stopped; check the host environment before retrying.",
@@ -1866,6 +1887,19 @@ export const uiCopy = {
       batchProcessAutoContinue: "自动继续",
       batchProcessNoImpact: "没有运行中的托管版本进程，将自动继续。",
       batchProcessUnavailable: "无法安全确认进程身份；该主机不会开始安装或更新，并会记录失败任务。",
+      processScanDeadline: "远端进程扫描超时，安装未开始。",
+      processScanSshTimeout: "扫描进程时 SSH 超时，安装未开始。",
+      processScanFailed: "进程核验失败，安装未开始。",
+      processScanStages: {
+        preview: "预览进程",
+        "before-term": "发送 TERM 前",
+        "after-term": "发送 TERM 后",
+        "after-kill": "发送 KILL 后",
+        "confirm-empty": "确认进程已退出",
+        complete: "最终核验"
+      },
+      processScanStats: ({ engine, elapsed, scans, matched, term, kill }: ProcessScanStats) =>
+        `${engine} · ${elapsed} · 扫描 ${scans} 次 · 最多匹配 ${matched} 个进程 · TERM ${term} / KILL ${kill}`,
       batchProcessUnknown: "至少有一个进程无法安全分类，CodexHub 不会终止该主机上的任何进程。",
       batchProcessReconnectWarning: "终止 Codex App 后台服务或 SSH 代理会暂时断开该主机；更新完成后请重新连接以使用新版本。",
       batchProcessDeclined: "未勾选的主机不会发生远端修改，并会记录失败；请手动退出相关进程后重试。",
@@ -1886,6 +1920,12 @@ export const uiCopy = {
       hostSelector: "主机进度",
       skippedSummary: "当前步骤已跳过。",
       fallbackFailedSummary: "当前安装方式失败，请展开日志查看原因。",
+      githubRateLimitSummary: "GitHub API 请求已达限额，暂时无法查询 Codex 官方版本。",
+      mirrorDownloadTimeoutSummary: "Codex 镜像下载超时。请检查远端主机到镜像站的网络连接。",
+      installerTimeoutReleasedSummary: "安装超时，已确认远端释放了安装锁。",
+      installerStillRunningSummary: "本次任务的上一步安装仍在远端运行，已停止尝试其他安装方式。请等待进程结束后重试。",
+      installerReleaseUnverifiedSummary: "无法确认上一步安装是否已释放安装锁，已停止尝试其他安装方式。请检查远端主机后重试。",
+      rollbackUnverifiedSummary: "无法确认旧版本已恢复，安装已停止。请检查主机当前使用的 Codex 版本后重试。",
       runtimeLockActiveSummary: "该主机已有 CodexHub 运行时操作占用安装锁，本次安装已停止。待其结束后重试。",
       runtimeLockIdentitySummary: "远端安装锁的进程身份暂无法确认，本次安装已停止。请检查任务日志后重试。",
       runtimeLockUnavailableSummary: "远端安装锁获取失败，本次安装已停止。请检查主机环境后重试。",
@@ -4061,8 +4101,9 @@ function App() {
           setCodexOperationModal((current) => applyHostOperationProgressEvent(current, event));
         });
         applyRemoteCodexResult(result, action);
-        if (result.ok) setNotice(`${hostName}: ${result.message}`);
-        else setErrorNotice(`${hostName}: ${result.message}`, result.task.id);
+        const message = localizeInstallerFailure(result.task, copy) ?? result.message;
+        if (result.ok) setNotice(`${hostName}: ${message}`);
+        else setErrorNotice(`${hostName}: ${message}`, result.task.id);
         void refreshLatestCodex(true);
         if (showProgressModal) {
           setCodexOperationModal((current) => finalizeOperationHost(
@@ -4071,7 +4112,7 @@ function App() {
             hostAlias,
             result.task,
             result.ok,
-            result.message
+            message
           ));
         }
         return result;
@@ -4166,9 +4207,17 @@ function App() {
         setCodexOperationModal((current) => applyHostOperationProgressEvent(current, event));
       } : undefined);
       const transportFailedAliases: string[] = [];
+      let singleFailure: string | undefined;
       for (const item of result.results) {
         if (item.result) {
           applyRemoteCodexResult(item.result, "update");
+          // The batch API only receives a preflight-failed flag. Retain this host's preview reason.
+          const rejected = preview.results.find((entry) => !entry.ok && entry.hostAlias === item.hostAlias);
+          const failure = rejected && !item.ok
+            ? processScanSummary(copy.codexOperation, rejected.message, true) ?? copy.codexOperation.batchProcessUnavailable
+            : localizeInstallerFailure(item.result.task, copy);
+          // Single-host updates also use the batch API. Keep their specific failure visible.
+          if (uniqueAliases.length === 1) singleFailure = failure;
           if (showProgressModal) {
             setCodexOperationModal((current) => finalizeOperationHost(
               current,
@@ -4176,7 +4225,7 @@ function App() {
               item.hostAlias,
               item.result!.task,
               item.ok,
-              item.result!.message
+              failure ?? item.result!.message
             ));
           }
         } else {
@@ -4197,7 +4246,7 @@ function App() {
         )));
       }
       const successCount = result.results.filter((item) => item.ok).length;
-      const message = copy.hosts.updatedOutdatedCodex(successCount, uniqueAliases.length);
+      const message = singleFailure ?? copy.hosts.updatedOutdatedCodex(successCount, uniqueAliases.length);
       if (showProgressModal) {
         setCodexOperationModal((current) => current?.requestId === requestId
           ? { ...current, status: aggregateOperationStatus(current.hosts), message }
@@ -5719,7 +5768,7 @@ export function BatchCodexProcessConfirmModal({
                   </Badge>
                 </span>
                 {!item.ok ? (
-                  <small>{copy.codexOperation.batchProcessUnavailable}</small>
+                  <small>{processScanSummary(copy.codexOperation, item.message, true) ?? copy.codexOperation.batchProcessUnavailable}</small>
                 ) : item.processes.length === 0 ? (
                   <small>{copy.codexOperation.batchProcessNoImpact}</small>
                 ) : (
@@ -11040,9 +11089,16 @@ function localizeTaskAction(action: string, copy: UICopy) {
   return labels[action] ?? (copy.common.locale === "zh-CN" ? copy.tasks.unknownAction : action);
 }
 
+function localizeInstallerFailure(task: TaskRun, copy: UICopy) {
+  if (task.status !== "failed" || (task.action !== "Install Codex" && task.action !== "Update Codex")) return undefined;
+  const failedScan = task.steps?.find((step) => step.stepId === "process-impact" && step.status === "failed");
+  if (failedScan) return processScanSummary(copy.codexOperation, failedScan.summary, true);
+  return installerFailureSummary(copy.codexOperation, task.summary);
+}
+
 function localizeTaskSummary(task: TaskRun, copy: UICopy) {
-  const writerBlock = runtimeWriterBlockSummary(copy.codexOperation, task.summary);
-  if (writerBlock) return writerBlock;
+  const failure = localizeInstallerFailure(task, copy);
+  if (failure) return failure;
   if (copy.common.locale !== "zh-CN") return task.summary;
   const summaries = copy.tasks.summaryByStatus as Record<TaskStatus, (action: string) => string>;
   return summaries[task.status](localizeTaskAction(task.action, copy));

@@ -704,13 +704,37 @@ pub(crate) fn preflight_remote_codex_proxy_tunnel(
             REMOTE_CODEX_PROXY_PREFLIGHT_RETRY_DELAY,
             || match client.get(*endpoint_url).send() {
                 Ok(response) if response.status().is_success() => Ok(()),
-                Ok(_) => Err("returned an unsuccessful HTTP status"),
+                Ok(response) => Err(remote_preflight_http_failure(
+                    endpoint_name,
+                    response.status().as_u16(),
+                    response.headers(),
+                )),
                 Err(error) => Err(remote_codex_proxy_preflight_failure(&error)),
             },
         )
         .map_err(|error| format!("Proxy route {} {error}.", route.source))?;
     }
     Ok(())
+}
+
+fn remote_preflight_http_failure(
+    endpoint: &str,
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+) -> &'static str {
+    // Only GitHub's release endpoint supplies evidence of its API quota.
+    if endpoint == "Codex release API"
+        && (status == 429
+            || (status == 403
+                && (headers
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|v| v == "0")
+                    || headers.contains_key("retry-after"))))
+    {
+        "reached the GitHub API rate limit"
+    } else {
+        "returned an unsuccessful HTTP status"
+    }
 }
 
 fn remote_codex_proxy_preflight_failure(error: &reqwest::Error) -> &'static str {
@@ -1227,6 +1251,19 @@ mod tests {
             "https://127.0.0.1:43210/"
         );
         assert!(route.proxy_environment_url(0).is_err());
+    }
+
+    #[test]
+    fn remote_proxy_preflight_does_not_treat_every_403_as_a_quota_error() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let failure = remote_preflight_http_failure;
+        let limited = "reached the GitHub API rate limit";
+        assert_ne!(failure("Codex release API", 403, &headers), limited);
+        assert_eq!(failure("Codex release API", 429, &headers), limited);
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        assert_eq!(failure("Codex release API", 403, &headers), limited);
+        assert_ne!(failure("official installer", 403, &headers), limited);
+        assert_ne!(failure("Codex release API", 500, &headers), limited);
     }
 
     #[test]

@@ -1421,15 +1421,33 @@ export CODEX_NON_INTERACTIVE=1
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$CODEX_INSTALL_DIR" "$CODEX_HOME"
 tmp_dir="${TMPDIR:-/tmp}/codexhub-official-install.$$"
-mkdir -p "$tmp_dir"
+mkdir -m 700 "$tmp_dir"
 trap 'codexhub_exit_status=$?; trap - EXIT; rm -rf "$tmp_dir"; if [ "$codexhub_exit_status" -ne 0 ]; then codexhub_runtime_restore_locked_current >/dev/null 2>&1 || codexhub_exit_status=76; fi; codexhub_runtime_lock_release >/dev/null 2>&1 || true; exit "$codexhub_exit_status"' EXIT
+trap 'exit 141' PIPE
+command -v timeout >/dev/null 2>&1 || { printf 'Cannot bound the official installer on this host.\n' >&2; exit 127; }
 
+# Inspect only the final HTTP response. A generic 403 can also mean access denied.
+release_query_failed() {
+  if awk '
+    { sub(/\r$/, "") }
+    $1 ~ /^HTTP\// { code=$2; limited=0 }
+    tolower($1)=="x-ratelimit-remaining:" && $2=="0" { limited=1 }
+    tolower($1)=="retry-after:" && NF>1 { limited=1 }
+    END { exit !(code==429 || (code==403 && limited)) }
+  ' "$tmp_dir/release.headers"; then
+    printf 'CODEXHUB_GITHUB_RATE_LIMIT=yes\n'
+    printf 'GitHub API rate limit exceeded.\n' >&2
+    exit 22
+  fi
+  printf 'GitHub release API request failed (status %s).\n' "$1" >&2
+  exit "$1"
+}
 if command -v curl >/dev/null 2>&1; then
   curl -fsSL --connect-timeout 15 --max-time 45 "https://chatgpt.com/codex/install.sh" -o "$tmp_dir/install.sh"
-  curl -fsSL --connect-timeout 15 --max-time 45 "https://api.github.com/repos/openai/codex/releases/latest" -o "$tmp_dir/latest.json"
+  curl -fsSL --connect-timeout 15 --max-time 45 -D "$tmp_dir/release.headers" "https://api.github.com/repos/openai/codex/releases/latest" -o "$tmp_dir/latest.json" || release_query_failed "$?"
 elif command -v wget >/dev/null 2>&1; then
-  wget --timeout=45 --tries=1 -qO "$tmp_dir/install.sh" "https://chatgpt.com/codex/install.sh"
-  wget --timeout=45 --tries=1 -qO "$tmp_dir/latest.json" "https://api.github.com/repos/openai/codex/releases/latest"
+  timeout -k 5 45 wget --timeout=30 --tries=1 -qO "$tmp_dir/install.sh" "https://chatgpt.com/codex/install.sh"
+  timeout -k 5 45 wget --timeout=30 --tries=1 --server-response -O "$tmp_dir/latest.json" "https://api.github.com/repos/openai/codex/releases/latest" 2>"$tmp_dir/release.headers" || release_query_failed "$?"
 else
   printf 'curl or wget is not available for the official Codex installer.\n' >&2
   exit 127
@@ -1563,20 +1581,17 @@ codexhub_version_meets_floors "$candidate_version" || {
   exit 69
 }
 export CODEX_RELEASE="$candidate_version"
-if command -v timeout >/dev/null 2>&1; then
-  codexhub_official_stderr="$tmp_dir/install.stderr"
-  if timeout 240 sh "$tmp_dir/install.sh" 2>"$codexhub_official_stderr"; then
-    cat "$codexhub_official_stderr" >&2
-  else
-    codexhub_official_status=$?
-    if [ "$codexhub_official_status" -eq 124 ]; then
-      printf 'Official Codex installer exceeded the 240-second download/install limit.\n' >&2
-    fi
-    cat "$codexhub_official_stderr" >&2
-    exit "$codexhub_official_status"
-  fi
+codexhub_official_stderr="$tmp_dir/install.stderr"
+if timeout -k 5 240 sh "$tmp_dir/install.sh" 2>"$codexhub_official_stderr"; then
+  cat "$codexhub_official_stderr" >&2
 else
-  sh "$tmp_dir/install.sh"
+  codexhub_official_status=$?
+  if [ "$codexhub_official_status" -eq 124 ] || [ "$codexhub_official_status" -eq 137 ]; then
+    printf 'Official Codex installer exceeded the 240-second download/install limit.\n' >&2
+    codexhub_official_status=124
+  fi
+  cat "$codexhub_official_stderr" >&2
+  exit "$codexhub_official_status"
 fi
 codexhub_runtime_verify_post_mutation_floor || {
   printf 'The official Codex runtime did not preserve the locked version floor.\n' >&2
@@ -1591,10 +1606,12 @@ export CODEX_HOME="$HOME/.codex"
 export CODEX_NON_INTERACTIVE=1
 export PATH="$HOME/.local/bin:$PATH"
 
-mkdir -p "$CODEX_INSTALL_DIR" "$CODEX_HOME"
+mkdir -p "$CODEX_INSTALL_DIR" "$CODEX_HOME" || exit 73
 tmp_dir="${TMPDIR:-/tmp}/codexhub-codex-install.$$"
-mkdir -p "$tmp_dir"
+mkdir -m 700 "$tmp_dir" || exit 73
 trap 'codexhub_exit_status=$?; trap - EXIT; rm -rf "$tmp_dir"; if [ "$codexhub_exit_status" -ne 0 ]; then codexhub_runtime_restore_locked_current >/dev/null 2>&1 || codexhub_exit_status=76; fi; codexhub_runtime_lock_release >/dev/null 2>&1 || true; exit "$codexhub_exit_status"' EXIT
+# A disconnected SSH reader can close the log pipe while a download finishes.
+trap 'exit 141' PIPE
 insecure_tls_fallback=no
 
 is_tls_cert_error() {
@@ -1612,64 +1629,85 @@ allow_insecure_for_url() {
   esac
 }
 
+# Linux uptime keeps the shared retry deadline independent of clock adjustments.
+mirror_now() {
+  read -r mirror_uptime mirror_idle < /proc/uptime || return 1
+  mirror_seconds=${mirror_uptime%%.*}
+  case "$mirror_seconds" in "" | *[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$mirror_seconds"
+}
+
 download_file_url() {
   url="$1"
   output="$2"
   allow_insecure="${3:-no}"
   phase_label="${4:-download}"
   connect_timeout="${5:-15}"
-  max_time="${6:-60}"
+  mirror_budget="$6"
   err_file="$tmp_dir/download.err"
   last_status=127
+  mirror_timed_out=no
 
-  printf '[CodexHub] Starting %s from %s\n' "$phase_label" "$url"
+  if ! command -v timeout >/dev/null 2>&1 || ! mirror_start=$(mirror_now); then
+    printf 'Cannot enforce a bounded Codex mirror download on this host.\n' >&2
+    return 127
+  fi
+  mirror_deadline=$((mirror_start + mirror_budget))
+  printf '[CodexHub] Starting %s (limit %ss).\n' "$phase_label" "$mirror_budget"
 
   if [ "$allow_insecure" = "yes" ] && ! allow_insecure_for_url "$url"; then
-    printf 'Insecure TLS fallback is limited to npmmirror URLs; refusing disabled verification for %s\n' "$url" >&2
+    printf 'Insecure TLS fallback is limited to npmmirror URLs.\n' >&2
     allow_insecure=no
   fi
 
-  if command -v curl >/dev/null 2>&1; then
-    rm -f "$err_file"
-    if curl -fsSL --connect-timeout "$connect_timeout" --max-time "$max_time" "$url" -o "$output" 2>"$err_file"; then
-      printf '[CodexHub] Finished %s.\n' "$phase_label"
-      return 0
-    fi
-    last_status=$?
-    cat "$err_file" >&2
-    if [ "$allow_insecure" = "yes" ] && is_tls_cert_error "$err_file"; then
-      printf 'TLS certificate verification failed for %s; retrying npmmirror download with certificate checks disabled.\n' "$url" >&2
-      rm -f "$err_file"
-      if curl -k -fsSL --connect-timeout "$connect_timeout" --max-time "$max_time" "$url" -o "$output" 2>"$err_file"; then
-        insecure_tls_fallback=yes
-        printf '[CodexHub] Finished %s with insecure TLS fallback.\n' "$phase_label"
-        return 0
+  # Both clients and certificate retries draw from the same per-file budget.
+  for mirror_tool in curl wget; do
+    command -v "$mirror_tool" >/dev/null 2>&1 || continue
+    for mirror_tls in strict insecure; do
+      if [ "$mirror_tls" = insecure ]; then
+        # A URL or error page mentioning "certificate" is insufficient on its own.
+        case "$mirror_tool:$last_status" in curl:51 | curl:60 | wget:5) ;; *) break ;; esac
+        [ "$allow_insecure" = yes ] && is_tls_cert_error "$err_file" || break
+        printf 'TLS certificate verification failed for %s; retrying npmmirror download with certificate checks disabled.\n' "$phase_label" >&2
       fi
-      last_status=$?
-      cat "$err_file" >&2
-    fi
-  fi
-  if command -v wget >/dev/null 2>&1; then
-    rm -f "$err_file"
-    if wget --timeout="$max_time" --tries=1 -qO "$output" "$url" 2>"$err_file"; then
-      printf '[CodexHub] Finished %s.\n' "$phase_label"
-      return 0
-    fi
-    last_status=$?
-    cat "$err_file" >&2
-    if [ "$allow_insecure" = "yes" ] && is_tls_cert_error "$err_file"; then
-      printf 'TLS certificate verification failed for %s; retrying npmmirror download with certificate checks disabled.\n' "$url" >&2
-      rm -f "$err_file"
-      if wget --timeout="$max_time" --tries=1 --no-check-certificate -qO "$output" "$url" 2>"$err_file"; then
-        insecure_tls_fallback=yes
-        printf '[CodexHub] Finished %s with insecure TLS fallback.\n' "$phase_label"
-        return 0
+      mirror_current=$(mirror_now) || return 127
+      mirror_remaining=$((mirror_deadline - mirror_current))
+      if [ "$mirror_remaining" -le 0 ]; then
+        mirror_timed_out=yes
+        break 2
       fi
-      last_status=$?
-      cat "$err_file" >&2
-    fi
+      if [ "$mirror_tool" = curl ]; then
+        set -- curl -fsSL
+        if [ "$mirror_tls" = insecure ]; then set -- curl -k -fsSL; fi
+        set -- "$@" --connect-timeout "$connect_timeout" --max-time "$mirror_remaining" \
+          --speed-limit 1 --speed-time 30 "$url" -o "$output"
+      else
+        set -- wget -nv --tries=1 --dns-timeout="$connect_timeout" --connect-timeout="$connect_timeout" --read-timeout=30
+        if [ "$mirror_tls" = insecure ]; then set -- "$@" --no-check-certificate; fi
+        set -- "$@" -O "$output" "$url"
+      fi
+
+      # wget read timeouts alone do not bound a slow but continuous transfer.
+      if LC_ALL=C timeout -k 5 "$mirror_remaining" "$@" > /dev/null 2>"$err_file"; then
+        if [ "$mirror_tls" = insecure ]; then insecure_tls_fallback=yes; fi
+        printf '[CodexHub] Finished %s.\n' "$phase_label"
+        return 0
+      else
+        last_status=$?
+      fi
+      printf '[CodexHub] %s via %s failed with status %s.\n' "$phase_label" "$mirror_tool" "$last_status" >&2
+      case "$mirror_tool:$last_status" in
+        *:124 | *:137) mirror_timed_out=yes; break 2 ;;
+        curl:28) mirror_timed_out=yes ;;
+        wget:4) if grep -qi 'timed out' "$err_file"; then mirror_timed_out=yes; fi ;;
+      esac
+    done
+  done
+  if [ "$mirror_timed_out" = yes ]; then
+    printf 'Codex mirror download timed out.\n' >&2
+    printf 'CODEXHUB_MIRROR_DOWNLOAD_TIMEOUT=yes\n'
+    return 124
   fi
-  printf '[CodexHub] %s failed with status %s.\n' "$phase_label" "$last_status" >&2
   return "$last_status"
 }
 
@@ -1833,7 +1871,9 @@ if command -v python3 >/dev/null 2>&1; then
 
   version=""
   tarball=""
-  if [ -n "$platform" ] && download_file_url "https://registry.npmmirror.com/@openai/codex" "$tmp_dir/codex-metadata.json" yes "npmmirror Codex metadata" 15 30; then
+  if [ -z "$platform" ]; then
+    printf 'npmmirror native package fallback does not support remote architecture %s.\n' "$arch" >&2
+  elif download_file_url "https://registry.npmmirror.com/@openai/codex" "$tmp_dir/codex-metadata.json" yes "npmmirror Codex metadata" 15 120; then
     metadata_out="$tmp_dir/codex-metadata.out"
     if extract_npmmirror_metadata "$tmp_dir/codex-metadata.json" "$platform" >"$metadata_out"; then
       version=$(sed -n 's/^CODEXHUB_NATIVE_VERSION=//p' "$metadata_out" | head -n 1)
@@ -1847,7 +1887,10 @@ if command -v python3 >/dev/null 2>&1; then
     else
       native_status=$?
     fi
-    if [ -n "$version" ] && [ -n "$tarball" ] && download_file_url "$tarball" "$tmp_dir/codex-platform.tgz" yes "npmmirror Codex native package" 15 75; then
+    if [ -z "$version" ] || [ -z "$tarball" ]; then
+      # Preserve an earlier metadata or version-floor rejection.
+      [ "$native_status" -ne 127 ] || native_status=66
+    elif download_file_url "$tarball" "$tmp_dir/codex-platform.tgz" yes "npmmirror Codex native package" 15 420; then
       extract_dir="$tmp_dir/native-extract"
       release_root="$CODEX_HOME/packages/standalone/releases"
       if ! is_safe_release_name "$version"; then
@@ -1924,9 +1967,11 @@ if command -v python3 >/dev/null 2>&1; then
       if [ -n "${stage_dir:-}" ] && [ -d "$stage_dir" ] && [ ! -L "$stage_dir" ]; then
         rm -rf "$stage_dir"
       fi
+    else
+      native_status=$?
     fi
-  elif [ -z "$platform" ]; then
-    printf 'npmmirror native package fallback does not support remote architecture %s.\n' "$arch" >&2
+  else
+    native_status=$?
   fi
 fi
 
@@ -1957,7 +2002,12 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 127
 fi
 registry=https://registry.npmmirror.com
-candidate_raw=$(npm view @openai/codex version --registry="$registry" 2>/dev/null) || {
+command -v timeout >/dev/null 2>&1 || { printf 'Cannot bound npm on this host.\n' >&2; exit 127; }
+trap 'exit 141' PIPE
+# Leave time for rollback and lock release within the ordinary 120-second SSH cap.
+candidate_raw=$(timeout -k 5 20 npm view @openai/codex version --registry="$registry" 2>/dev/null) || {
+  query_status=$?
+  case "$query_status" in 124|137) exit 124 ;; esac
   printf 'Could not resolve the npmmirror Codex candidate version safely.\n' >&2
   exit 69
 }
@@ -1987,7 +2037,11 @@ codexhub_version_meets_floors "$candidate_version" || {
   printf 'npmmirror Codex version is below a verified pre-operation runtime floor.\n' >&2
   exit 69
 }
-npm install -g "@openai/codex@$candidate_version" --prefix "$HOME/.local" --registry="$registry"
+timeout -k 5 70 npm install -g "@openai/codex@$candidate_version" --prefix "$HOME/.local" --registry="$registry" || {
+  install_status=$?
+  if [ "$install_status" -eq 137 ]; then exit 124; fi
+  exit "$install_status"
+}
 codexhub_runtime_verify_post_mutation_floor || {
   printf 'The npm mirror runtime did not preserve the locked version floor.\n' >&2
   exit 69

@@ -28,6 +28,8 @@ const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const MIN_TIMEOUT_MS: u64 = 1_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
 const MAX_EXTENDED_SCRIPT_TIMEOUT_MS: u64 = 360_000;
+// Only native mirror installs share this budget across metadata, archive and cleanup.
+pub(crate) const NATIVE_MIRROR_SSH_TIMEOUT_MS: u64 = 660_000;
 const MAX_HEALTH_CHECK_TIMEOUT_MS: u64 = 10_000;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -978,7 +980,7 @@ pub fn run_ssh_script_with_reverse_proxy(
     run_ssh_script_with_timeout_limit(host_alias, script, timeout_ms, MAX_TIMEOUT_MS, Some(tunnel))
 }
 
-/// 仅供已知会线性复核多个远端对象的脚本使用，其他 SSH 操作仍保持 120 秒上限。
+/// Reserved for official installation and verified release cleanup.
 pub fn run_ssh_script_with_extended_timeout(
     host_alias: &str,
     script: &str,
@@ -1060,6 +1062,7 @@ where
         script,
         timeout_ms,
         MAX_TIMEOUT_MS,
+        timeout_ms,
         None,
         on_event,
     )
@@ -1080,6 +1083,7 @@ where
         script,
         timeout_ms,
         MAX_TIMEOUT_MS,
+        timeout_ms,
         Some(tunnel),
         on_event,
     )
@@ -1100,6 +1104,7 @@ where
         script,
         timeout_ms,
         MAX_EXTENDED_SCRIPT_TIMEOUT_MS,
+        timeout_ms,
         None,
         on_event,
     )
@@ -1121,7 +1126,43 @@ where
         script,
         timeout_ms,
         MAX_EXTENDED_SCRIPT_TIMEOUT_MS,
+        timeout_ms,
         Some(tunnel),
+        on_event,
+    )
+}
+
+/// Drain the compact scan records while they arrive, including on a local timeout.
+/// The remaining budget after connection covers the remote deadline and teardown.
+pub(crate) fn run_process_gate_script(
+    host_alias: &str,
+    script: &str,
+    timeout_ms: u64,
+) -> Result<SshCommandOutput, String> {
+    run_ssh_script_streaming_inner(
+        host_alias,
+        script,
+        timeout_ms,
+        MAX_TIMEOUT_MS,
+        (timeout_ms / 8).clamp(MIN_TIMEOUT_MS, 15_000),
+        None,
+        |_| {},
+    )
+}
+
+/// Use one transport for both interactive and background native mirror installs.
+pub(crate) fn run_native_mirror_script(
+    host_alias: &str,
+    script: &str,
+    on_event: impl FnMut(ProcessStreamEvent),
+) -> Result<SshCommandOutput, String> {
+    run_ssh_script_streaming_inner(
+        host_alias,
+        script,
+        NATIVE_MIRROR_SSH_TIMEOUT_MS,
+        NATIVE_MIRROR_SSH_TIMEOUT_MS,
+        15_000,
+        None,
         on_event,
     )
 }
@@ -1131,6 +1172,7 @@ fn run_ssh_script_streaming_inner<F>(
     script: &str,
     timeout_ms: u64,
     maximum_timeout_ms: u64,
+    connect_limit_ms: u64,
     tunnel: Option<&ReverseProxyTunnel>,
     on_event: F,
 ) -> Result<SshCommandOutput, String>
@@ -1138,11 +1180,12 @@ where
     F: FnMut(ProcessStreamEvent),
 {
     let timeout_ms = timeout_ms.clamp(MIN_TIMEOUT_MS, maximum_timeout_ms);
+    let connect_budget = connect_limit_ms.clamp(MIN_TIMEOUT_MS, timeout_ms);
     let extra_options = Vec::new();
     let (host_alias, connect_timeout_secs, args) = build_ssh_args(
         host_alias,
         vec!["sh".into(), "-s".into()],
-        timeout_ms,
+        connect_budget,
         extra_options.clone(),
         tunnel,
     )?;
@@ -1430,6 +1473,23 @@ enum ProcessReaderMessage {
     Done,
 }
 
+// SSH may reject a port before consuming the script. Preserve its exit status
+// and stderr, but never accept a truncated script as a successful invocation.
+fn write_process_input(
+    child: &mut std::process::Child,
+    program: &str,
+    input: &str,
+) -> Result<bool, String> {
+    let Some(mut stdin) = child.stdin.take() else {
+        return Ok(input.is_empty());
+    };
+    match stdin.write_all(input.as_bytes()) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(format!("Failed to write stdin for {program}: {error}")),
+    }
+}
+
 fn run_process_with_timeout_streaming<F>(
     program: &str,
     args: &[String],
@@ -1456,14 +1516,17 @@ where
         .spawn()
         .map_err(|error| format!("Failed to start {program}: {error}"))?;
 
-    if !stdin_input.is_empty() {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(stdin_input.as_bytes())
-                .map_err(|error| format!("Failed to write stdin for {program}: {error}"))?;
-        }
-    }
-
+    // A large scanner can fill the pipe while SSH is still connecting.
+    // Poll the child and drain its output while the script is being sent.
+    let input_result = child.stdin.take().map(|mut stdin| {
+        let input = stdin_input.as_bytes().to_owned();
+        let (sent, result) = mpsc::channel();
+        thread::spawn(move || {
+            let complete = stdin.write_all(&input).is_ok();
+            let _ = sent.send(complete);
+        });
+        result
+    });
     let (sender, receiver) = mpsc::channel::<ProcessReaderMessage>();
     if let Some(stdout) = child.stdout.take() {
         spawn_stream_reader(stdout, ProcessStreamKind::Stdout, sender.clone());
@@ -1486,7 +1549,8 @@ where
     let mut last_heartbeat = Instant::now();
     let mut stdout = String::new();
     let mut stderr = String::new();
-    let mut exit_code = None;
+    // A process killed by a signal has exited even when Unix supplies no exit code.
+    let mut exit_status = None;
     let mut timed_out = false;
     let mut readers_done = 0usize;
 
@@ -1517,20 +1581,17 @@ where
             }
         }
 
-        if exit_code.is_none() {
-            if let Some(status) = child
+        if exit_status.is_none() {
+            exit_status = child
                 .try_wait()
-                .map_err(|error| format!("Failed to poll {program}: {error}"))?
-            {
-                exit_code = status.code();
-            }
+                .map_err(|error| format!("Failed to poll {program}: {error}"))?;
         }
 
-        if exit_code.is_some() && readers_done >= 2 {
+        if exit_status.is_some() && readers_done >= 2 {
             break;
         }
 
-        if exit_code.is_none() && start.elapsed() >= timeout {
+        if exit_status.is_none() && start.elapsed() >= timeout {
             timed_out = true;
             child
                 .kill()
@@ -1538,10 +1599,10 @@ where
             let status = child.wait().map_err(|error| {
                 format!("Failed to collect timed-out {program} output: {error}")
             })?;
-            exit_code = status.code();
+            exit_status = Some(status);
         }
 
-        if exit_code.is_none() && last_heartbeat.elapsed() >= heartbeat_interval {
+        if exit_status.is_none() && last_heartbeat.elapsed() >= heartbeat_interval {
             on_event(ProcessStreamEvent {
                 kind: ProcessStreamKind::Heartbeat,
                 line: format!("Still running after {} ms.", duration_ms(start)),
@@ -1583,11 +1644,20 @@ where
         }
     }
 
+    // Preserve early SSH errors. Only a fully delivered script can return success.
+    let input_complete = match input_result {
+        None => stdin_input.is_empty(),
+        Some(result) => result
+            .recv_timeout(Duration::from_millis(100))
+            .unwrap_or(false),
+    };
     Ok(SshCommandOutput {
         command: display_command.to_string(),
         stdout: stdout.trim_end_matches('\n').to_string(),
         stderr: stderr.trim_end_matches('\n').to_string(),
-        exit_code,
+        exit_code: exit_status
+            .and_then(|status| status.code())
+            .filter(|&code| input_complete || code != 0),
         duration_ms: duration_ms(start),
         timed_out,
     })
@@ -1658,13 +1728,7 @@ fn run_process_with_timeout_input_env(
         .spawn()
         .map_err(|error| format!("Failed to start {program}: {error}"))?;
 
-    if !stdin_input.is_empty() {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(stdin_input.as_bytes())
-                .map_err(|error| format!("Failed to write stdin for {program}: {error}"))?;
-        }
-    }
+    let input_complete = write_process_input(&mut child, program, stdin_input)?;
 
     let timeout = Duration::from_millis(timeout_ms);
     loop {
@@ -1680,7 +1744,10 @@ fn run_process_with_timeout_input_env(
                 command: display_command.to_string(),
                 stdout: redact_sensitive(&String::from_utf8_lossy(&output.stdout)),
                 stderr: redact_sensitive(&String::from_utf8_lossy(&output.stderr)),
-                exit_code: output.status.code(),
+                exit_code: output
+                    .status
+                    .code()
+                    .filter(|&code| input_complete || code != 0),
                 duration_ms: duration_ms(start),
                 timed_out: false,
             });
@@ -2664,6 +2731,12 @@ mod tests {
 
     #[test]
     fn extended_script_timeout_is_separate_from_the_default_cap() {
+        assert_eq!(NATIVE_MIRROR_SSH_TIMEOUT_MS, 660_000);
+        assert_eq!(MAX_EXTENDED_SCRIPT_TIMEOUT_MS, 360_000);
+        assert_eq!(
+            normalize_timeout_ms(Some(NATIVE_MIRROR_SSH_TIMEOUT_MS)),
+            120_000
+        );
         assert_eq!(
             360_000_u64.clamp(MIN_TIMEOUT_MS, MAX_EXTENDED_SCRIPT_TIMEOUT_MS),
             360_000
@@ -3104,6 +3177,69 @@ mod tests {
             run_process_with_timeout(program, &args, "sleep", 100).expect("run timeout process");
 
         assert!(output.timed_out);
+    }
+
+    #[test]
+    fn installer_early_ssh_exit_preserves_the_forwarding_diagnostic() {
+        #[cfg(windows)]
+        let (program, args) = (
+            "powershell",
+            vec![
+                "-NoProfile".into(),
+                "-Command".into(),
+                "[Console]::Error.WriteLine('remote port forwarding failed'); exit 255".into(),
+            ],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = (
+            "sh",
+            vec![
+                "-c".into(),
+                "echo 'remote port forwarding failed' >&2; exit 255".into(),
+            ],
+        );
+        let script = " ".repeat(1024 * 1024);
+        let output = run_process_with_timeout_streaming(
+            program,
+            &args,
+            "forward fixture",
+            15_000,
+            &script,
+            &[],
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(output.exit_code, Some(255));
+        assert!(output.stderr.contains("remote port forwarding failed"));
+    }
+
+    #[test]
+    fn installer_streaming_timeout_collects_a_terminated_child() {
+        #[cfg(windows)]
+        let (program, args) = (
+            "powershell",
+            vec![
+                "-NoProfile".into(),
+                "-Command".into(),
+                "Start-Sleep -Seconds 5".into(),
+            ],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = ("sleep", vec!["5".into()]);
+        let result = run_process_with_timeout_streaming(
+            program,
+            &args,
+            "timeout fixture",
+            100,
+            &" ".repeat(1024 * 1024),
+            &[],
+            |_| {},
+        )
+        .unwrap();
+        assert!(result.timed_out && !result.success());
+        assert!(result.duration_ms < 4_500, "stdin blocked the deadline");
+        #[cfg(unix)]
+        assert_eq!(result.exit_code, None);
     }
 
     #[test]

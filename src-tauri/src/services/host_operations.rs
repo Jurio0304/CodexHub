@@ -219,6 +219,9 @@ fn next_installation_method(attempt_outcomes: &[bool]) -> Option<usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RuntimeWriterBlock {
     Active,
+    PreviousInstaller,
+    ExitUnverified,
+    RollbackUnverified,
     IdentityUnverified,
     Unavailable,
     FloorUnverified,
@@ -228,6 +231,11 @@ impl RuntimeWriterBlock {
     fn message(self) -> &'static str {
         match self {
             Self::Active => "Another verified CodexHub runtime operation is active.",
+            Self::PreviousInstaller => "The previous installer is still running on this host.",
+            Self::ExitUnverified => {
+                "Could not confirm that the previous installer released the runtime lock."
+            }
+            Self::RollbackUnverified => "The previous runtime could not be restored safely.",
             Self::IdentityUnverified => {
                 "The CodexHub runtime lock identity could not be verified safely."
             }
@@ -237,7 +245,7 @@ impl RuntimeWriterBlock {
     }
 
     fn summary(self) -> String {
-        let guidance = if self == Self::Active {
+        let guidance = if matches!(self, Self::Active | Self::PreviousInstaller) {
             "Wait for the active operation to finish, then retry."
         } else {
             "Review the task log and host environment before retrying."
@@ -273,6 +281,86 @@ fn runtime_writer_block(output: &ssh::SshCommandOutput) -> Option<RuntimeWriterB
                 .lines()
                 .any(|line| line.trim() == reason.message())
         }),
+    }
+}
+
+#[derive(Debug)]
+struct InstallAttempt {
+    output: ssh::SshCommandOutput,
+    blocked: Option<RuntimeWriterBlock>,
+    diagnostic: Option<&'static str>,
+}
+
+impl InstallAttempt {
+    fn plain(output: ssh::SshCommandOutput) -> Self {
+        Self {
+            output,
+            blocked: None,
+            diagnostic: None,
+        }
+    }
+}
+
+const MIRROR_TIMEOUT: &str = "Codex mirror download timed out.";
+const RATE_LIMIT: &str = "GitHub API rate limit exceeded.";
+const INSTALLER_EXITED: &str = "The previous installer timed out and released the runtime lock.";
+
+fn installer_diagnostic(output: &ssh::SshCommandOutput) -> Option<&'static str> {
+    match output.exit_code {
+        Some(124)
+            if marker_value(&output.stdout, "CODEXHUB_MIRROR_DOWNLOAD_TIMEOUT").as_deref()
+                == Some("yes") =>
+        {
+            Some(MIRROR_TIMEOUT)
+        }
+        _ if output.timed_out => Some(INSTALLER_EXITED),
+        Some(22)
+            if marker_value(&output.stdout, "CODEXHUB_GITHUB_RATE_LIMIT").as_deref()
+                == Some("yes") =>
+        {
+            Some(RATE_LIMIT)
+        }
+        Some(28 | 124) => Some(INSTALLER_EXITED),
+        _ => None,
+    }
+}
+
+// Keep the transport result intact. Only a successful independent read can authorize
+// a fallback after an interrupted writer, including tunnel-to-direct retries.
+fn installer_block_after_attempt(
+    output: &ssh::SshCommandOutput,
+    probe: impl FnOnce(&str) -> Result<ssh::SshCommandOutput, String>,
+) -> Option<RuntimeWriterBlock> {
+    if output.success() {
+        return None;
+    }
+    if let Some(reason) = runtime_writer_block(output) {
+        return Some(reason);
+    }
+    if !output.timed_out && output.exit_code == Some(76) {
+        return Some(RuntimeWriterBlock::RollbackUnverified);
+    }
+    let Ok(owner) = codex_runtime::marker_value(&output.stdout, "CODEXHUB_INSTALLER_OWNER") else {
+        return Some(RuntimeWriterBlock::ExitUnverified);
+    };
+    // ExitOnForwardFailure can reject a port before a remote script starts.
+    let forward_rejected =
+        output.exit_code == Some(255) && owner.is_none() && remote_forward_setup_failure(output);
+    let interrupted = output.timed_out
+        || matches!(output.exit_code, Some(28 | 124 | 137 | 141))
+        || (matches!(output.exit_code, None | Some(255)) && !forward_rejected);
+    if !interrupted {
+        return None;
+    }
+    let Some(script) = owner.and_then(codex_runtime::installer_exit_probe) else {
+        return Some(RuntimeWriterBlock::ExitUnverified);
+    };
+    let state = probe(&script).ok().filter(|result| result.success());
+    match state.as_ref().map(|result| result.stdout.trim()) {
+        Some("CODEXHUB_INSTALLER_STATE=idle") => None,
+        Some("CODEXHUB_INSTALLER_STATE=running") => Some(RuntimeWriterBlock::PreviousInstaller),
+        Some("CODEXHUB_INSTALLER_STATE=other") => Some(RuntimeWriterBlock::Active),
+        _ => Some(RuntimeWriterBlock::ExitUnverified),
     }
 }
 
@@ -2880,6 +2968,7 @@ fn run_remote_manage_codex_with_process_gate(
         "Revalidating the previewed managed-release process impact.",
         None,
     )?;
+    let gate_started = std::time::Instant::now();
     let process_gate_result =
         codex_processes::enforce_remote_codex_process_gate(&alias, &process_gate, timeout);
     let process_gate_message = process_gate_result
@@ -2906,6 +2995,11 @@ fn run_remote_manage_codex_with_process_gate(
     next_log_index += 1;
     if let Some(log) = logs.last_mut() {
         log.step_id = Some("process-impact".into());
+        if !matches!(&process_gate, RemoteCodexProcessGate::Bypass) {
+            // Local wall time includes SSH setup. The message reports remote scan time.
+            log.duration_ms = Some(gate_started.elapsed().as_millis() as u64);
+            log.timed_out = Some(codex_processes::scan_timed_out(&process_gate_message));
+        }
     }
     persist_and_emit_step(
         &host_progress,
@@ -3078,7 +3172,7 @@ fn run_remote_manage_codex_with_process_gate(
             None,
         )?;
         let method_log_start = logs.len();
-        let output = match step_id {
+        let attempt = match step_id {
             "official-installer" => run_official_codex_installer(
                 &alias,
                 &task_id,
@@ -3096,7 +3190,6 @@ fn run_remote_manage_codex_with_process_gate(
                 &task_id,
                 &mut logs,
                 &mut next_log_index,
-                timeout,
                 before_version.as_deref(),
                 strict_current_runtime
                     .as_ref()
@@ -3130,6 +3223,7 @@ fn run_remote_manage_codex_with_process_gate(
             ),
             _ => unreachable!("stable installation step"),
         };
+        let output = attempt.output;
         let mut method_succeeded = output.success();
         let mut validation_failure = None;
         if method_succeeded {
@@ -3183,11 +3277,12 @@ fn run_remote_manage_codex_with_process_gate(
             installation_failure_summary = Some(
                 validation_failure
                     .clone()
+                    .or_else(|| attempt.diagnostic.map(str::to_owned))
                     .unwrap_or_else(|| command_detail(&output)),
             );
         }
         persist_step_logs(&host_progress, step_id, &mut logs[method_log_start..])?;
-        if let Some(reason) = runtime_writer_block(&output) {
+        if let Some(reason) = attempt.blocked {
             let summary = reason.summary();
             installation_failure_summary = Some(summary.clone());
             writer_blocked = Some(reason);
@@ -3248,7 +3343,12 @@ fn run_remote_manage_codex_with_process_gate(
                         redact_error_text(&error)
                     )
                 })
-                .unwrap_or_else(|| format!("This installation method failed. {failure_guidance}")),
+                .unwrap_or_else(|| {
+                    let reason = attempt
+                        .diagnostic
+                        .unwrap_or("This installation method failed.");
+                    format!("{reason} {failure_guidance}")
+                }),
             None,
         )?;
     }
@@ -3888,6 +3988,14 @@ pub(crate) fn run_batch_remote_update_codex(
     })
 }
 
+#[derive(Clone, Copy)]
+enum CodexStep {
+    Regular,
+    Installer,
+    Official,
+    NativeMirror,
+}
+
 pub(crate) fn run_codex_step(
     alias: &str,
     task_id: &str,
@@ -3909,9 +4017,10 @@ pub(crate) fn run_codex_step(
         timeout,
         failure_level,
         None,
-        false,
+        CodexStep::Regular,
         progress,
     )
+    .output
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3925,9 +4034,9 @@ fn run_codex_step_with_tunnel(
     timeout: u64,
     failure_level: TaskLogLevel,
     tunnel: Option<&ssh::ReverseProxyTunnel>,
-    extended_timeout: bool,
+    kind: CodexStep,
     progress: Option<&CodexProgressContext<'_>>,
-) -> ssh::SshCommandOutput {
+) -> InstallAttempt {
     emit_remote_codex_progress(
         progress,
         label,
@@ -3940,7 +4049,14 @@ fn run_codex_step_with_tunnel(
         None,
         None,
     );
-    let output = if let Some(progress) = progress {
+    let extended_timeout = matches!(kind, CodexStep::Official);
+    let mut output = if matches!(kind, CodexStep::NativeMirror) {
+        ssh::run_native_mirror_script(alias, script, |event| {
+            if let Some(progress) = progress {
+                emit_remote_codex_stream_event(progress, label, event);
+            }
+        })
+    } else if let Some(progress) = progress {
         match (extended_timeout, tunnel) {
             (true, Some(tunnel)) => {
                 ssh::run_ssh_script_streaming_with_extended_timeout_and_reverse_proxy(
@@ -3986,23 +4102,45 @@ fn run_codex_step_with_tunnel(
             format!("Could not run ssh: {error}"),
         )
     });
-    let status = if output.success() {
-        "success"
+    let mut blocked = None;
+    let mut diagnostic = None;
+    if !matches!(kind, CodexStep::Regular) {
+        blocked = installer_block_after_attempt(&output, |script| {
+            ssh::run_ssh_script(alias, script, 10_000)
+        });
+        diagnostic = blocked
+            .map(RuntimeWriterBlock::message)
+            .or_else(|| installer_diagnostic(&output));
+        // The owner is transient evidence for this invocation, not task history.
+        output.stdout = output
+            .stdout
+            .lines()
+            .filter(|line| !line.starts_with("CODEXHUB_INSTALLER_OWNER="))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let (status, level) = if output.success() {
+        ("success", TaskLogLevel::Info)
     } else {
-        "failed"
+        ("failed", failure_level)
     };
-    let message = command_step_message(label, &output, timeout);
+    let message = diagnostic
+        .map(|reason| format!("{label} failed: {reason}"))
+        .unwrap_or_else(|| command_step_message(label, &output, timeout));
     emit_remote_codex_progress_for_output(progress, label, status, &message, &output);
-    push_command_step_log(
+    logs.push(command_log(
         task_id,
-        logs,
-        next_log_index,
-        label,
+        *next_log_index,
+        level,
+        &message,
         &output,
-        timeout,
-        failure_level,
-    );
-    output
+    ));
+    *next_log_index += 1;
+    InstallAttempt {
+        output,
+        blocked,
+        diagnostic,
+    }
 }
 
 fn official_codex_installer_script(
@@ -4030,7 +4168,7 @@ fn official_codex_installer_script(
         })
 }
 
-pub(crate) fn run_official_codex_installer(
+fn run_official_codex_installer(
     alias: &str,
     task_id: &str,
     logs: &mut Vec<TaskLog>,
@@ -4039,7 +4177,7 @@ pub(crate) fn run_official_codex_installer(
     minimum_current_version: Option<&str>,
     proxy_settings: &AppSettings,
     progress: Option<&CodexProgressContext<'_>>,
-) -> ssh::SshCommandOutput {
+) -> InstallAttempt {
     let (routes, notes) = remote_codex_proxy_tunnel_candidates(proxy_settings);
     let (selected_route, preflight_errors) =
         select_proxy_route_with_preflight(routes, preflight_remote_codex_proxy_tunnel);
@@ -4107,7 +4245,7 @@ pub(crate) fn run_official_codex_installer(
                 minimum_current_version,
                 Some(&proxy_url),
             );
-            let output = run_codex_step_with_tunnel(
+            let attempt = run_codex_step_with_tunnel(
                 alias,
                 task_id,
                 logs,
@@ -4117,24 +4255,21 @@ pub(crate) fn run_official_codex_installer(
                 OFFICIAL_INSTALLER_SSH_TIMEOUT_MS,
                 TaskLogLevel::Error,
                 Some(&tunnel),
-                true,
+                CodexStep::Official,
                 progress,
             );
-            if output.success() {
-                return output;
+            if attempt.output.success() || attempt.blocked.is_some() {
+                return attempt;
             }
-            if runtime_writer_block(&output).is_some() {
-                return output;
-            }
-            if !remote_forward_setup_failure(&output)
-                && !official_installer_network_failure(&output)
+            if !remote_forward_setup_failure(&attempt.output)
+                && !official_installer_network_failure(&attempt.output)
             {
-                return output;
+                return attempt;
             }
             if let Some(log) = logs.last_mut() {
                 log.level = TaskLogLevel::Warn;
             }
-            if !remote_forward_setup_failure(&output) {
+            if !remote_forward_setup_failure(&attempt.output) {
                 break;
             }
         }
@@ -4171,7 +4306,7 @@ pub(crate) fn run_official_codex_installer(
         OFFICIAL_INSTALLER_SSH_TIMEOUT_MS,
         TaskLogLevel::Error,
         None,
-        true,
+        CodexStep::Official,
         progress,
     )
 }
@@ -4200,16 +4335,15 @@ where
     (fallback.map(|route| (route, false)), errors)
 }
 
-pub(crate) fn run_remote_native_mirror_install(
+fn run_remote_native_mirror_install(
     alias: &str,
     task_id: &str,
     logs: &mut Vec<TaskLog>,
     next_log_index: &mut usize,
-    timeout: u64,
     minimum_version: Option<&str>,
     minimum_current_version: Option<&str>,
     progress: Option<&CodexProgressContext<'_>>,
-) -> ssh::SshCommandOutput {
+) -> InstallAttempt {
     let script =
         codex_runtime::remote_version_floor_prelude(minimum_version, minimum_current_version)
             .map(|prelude| {
@@ -4223,20 +4357,22 @@ pub(crate) fn run_remote_native_mirror_install(
             .unwrap_or_else(|_| {
                 "printf 'Codex update version floor was invalid.\\n' >&2; exit 69".into()
             });
-    run_codex_step(
+    run_codex_step_with_tunnel(
         alias,
         task_id,
         logs,
         next_log_index,
         "remote npmmirror native package",
         &script,
-        timeout,
+        ssh::NATIVE_MIRROR_SSH_TIMEOUT_MS,
         TaskLogLevel::Error,
+        None,
+        CodexStep::NativeMirror,
         progress,
     )
 }
 
-pub(crate) fn run_remote_npm_mirror_install(
+fn run_remote_npm_mirror_install(
     alias: &str,
     task_id: &str,
     logs: &mut Vec<TaskLog>,
@@ -4245,7 +4381,7 @@ pub(crate) fn run_remote_npm_mirror_install(
     minimum_version: Option<&str>,
     minimum_current_version: Option<&str>,
     progress: Option<&CodexProgressContext<'_>>,
-) -> ssh::SshCommandOutput {
+) -> InstallAttempt {
     let script =
         codex_runtime::remote_version_floor_prelude(minimum_version, minimum_current_version)
             .map(|prelude| {
@@ -4259,7 +4395,7 @@ pub(crate) fn run_remote_npm_mirror_install(
             .unwrap_or_else(|_| {
                 "printf 'Codex update version floor was invalid.\\n' >&2; exit 69".into()
             });
-    run_codex_step(
+    run_codex_step_with_tunnel(
         alias,
         task_id,
         logs,
@@ -4268,6 +4404,8 @@ pub(crate) fn run_remote_npm_mirror_install(
         &script,
         timeout,
         TaskLogLevel::Error,
+        None,
+        CodexStep::Installer,
         progress,
     )
 }
@@ -4334,6 +4472,9 @@ pub(crate) fn emit_remote_codex_stream_event(
     step: &str,
     event: ssh::ProcessStreamEvent,
 ) {
+    if event.line.starts_with("CODEXHUB_INSTALLER_OWNER=") {
+        return;
+    }
     match event.kind {
         ssh::ProcessStreamKind::Stdout => emit_remote_codex_progress(
             Some(progress),
@@ -4428,7 +4569,7 @@ pub(crate) fn push_command_step_log(
     *next_log_index += 1;
 }
 
-pub(crate) fn run_local_upload_codex_fallback(
+fn run_local_upload_codex_fallback(
     paths: &AppPaths,
     alias: &str,
     task_id: &str,
@@ -4438,7 +4579,7 @@ pub(crate) fn run_local_upload_codex_fallback(
     minimum_version: Option<&str>,
     minimum_current_version: Option<&str>,
     progress: Option<&CodexProgressContext<'_>>,
-) -> ssh::SshCommandOutput {
+) -> InstallAttempt {
     let platform_output = run_codex_step(
         alias,
         task_id,
@@ -4451,7 +4592,7 @@ pub(crate) fn run_local_upload_codex_fallback(
         progress,
     );
     if !platform_output.success() {
-        return platform_output;
+        return InstallAttempt::plain(platform_output);
     }
 
     let platform = match marker_value(&platform_output.stdout, "CODEXHUB_NATIVE_PLATFORM") {
@@ -4477,7 +4618,7 @@ pub(crate) fn run_local_upload_codex_fallback(
                 "Remote platform probe did not return CODEXHUB_NATIVE_PLATFORM.",
                 &output,
             );
-            return output;
+            return InstallAttempt::plain(output);
         }
     };
     let target = match marker_value(&platform_output.stdout, "CODEXHUB_NATIVE_TARGET") {
@@ -4503,7 +4644,7 @@ pub(crate) fn run_local_upload_codex_fallback(
                 "Remote platform probe did not return CODEXHUB_NATIVE_TARGET.",
                 &output,
             );
-            return output;
+            return InstallAttempt::plain(output);
         }
     };
 
@@ -4530,7 +4671,7 @@ pub(crate) fn run_local_upload_codex_fallback(
         );
     }
     let Some(package) = package else {
-        return validation_output.unwrap_or(download_output);
+        return InstallAttempt::plain(validation_output.unwrap_or(download_output));
     };
 
     let remote_tarball = format!(
@@ -4597,7 +4738,7 @@ pub(crate) fn run_local_upload_codex_fallback(
             "clean downloaded package directory",
             fs::remove_dir_all(&package.temp_dir),
         );
-        return upload_output;
+        return InstallAttempt::plain(upload_output);
     }
 
     let install_script =
@@ -4616,7 +4757,7 @@ pub(crate) fn run_local_upload_codex_fallback(
             .unwrap_or_else(|_| {
                 "printf 'Codex update version floor was invalid.\\n' >&2; exit 69".into()
             });
-    let install_output = run_codex_step(
+    let install_output = run_codex_step_with_tunnel(
         alias,
         task_id,
         logs,
@@ -4625,6 +4766,8 @@ pub(crate) fn run_local_upload_codex_fallback(
         &install_script,
         timeout,
         TaskLogLevel::Error,
+        None,
+        CodexStep::Installer,
         progress,
     );
     log_best_effort(
@@ -5434,6 +5577,81 @@ mod host_operation_tests {
     #[test]
     fn official_installer_has_a_dedicated_six_minute_ssh_budget() {
         assert_eq!(OFFICIAL_INSTALLER_SSH_TIMEOUT_MS, 360_000);
+    }
+
+    #[test]
+    fn installer_fallback_requires_positive_exit_evidence_after_interruption() {
+        for (code, local_timeout) in [
+            (Some(1), true),
+            (Some(28), false),
+            (Some(124), false),
+            (Some(137), false),
+            (Some(141), false),
+            (Some(255), false),
+            (None, false),
+        ] {
+            let mut attempt = installer_output(code, "", local_timeout);
+            for bad in [
+                "",
+                "1:0:12",
+                "1:42:8; exit 0",
+                "1:42:8:3",
+                "1:42:8\nCODEXHUB_INSTALLER_OWNER=1:78:9",
+            ] {
+                attempt.stdout = format!("CODEXHUB_INSTALLER_OWNER={bad}\n");
+                assert_eq!(
+                    installer_block_after_attempt(&attempt, |_| panic!("invalid identity")),
+                    Some(RuntimeWriterBlock::ExitUnverified)
+                );
+            }
+            attempt.stdout = "CODEXHUB_INSTALLER_OWNER=1:42:8\n".into();
+            for (state, expected) in [
+                ("idle", None),
+                ("running", Some(RuntimeWriterBlock::PreviousInstaller)),
+                ("other", Some(RuntimeWriterBlock::Active)),
+                ("invalid", Some(RuntimeWriterBlock::ExitUnverified)),
+                (
+                    "idle\nCODEXHUB_INSTALLER_STATE=other",
+                    Some(RuntimeWriterBlock::ExitUnverified),
+                ),
+            ] {
+                let result = installer_block_after_attempt(&attempt, |script| {
+                    assert!(script.contains("set -- 1 42 8"));
+                    assert!(!script.contains("codexhub_runtime_lock_acquire"));
+                    let mut output = installer_output(Some(0), "", false);
+                    output.stdout = format!("CODEXHUB_INSTALLER_STATE={state}\n");
+                    Ok(output)
+                });
+                assert_eq!(result, expected);
+            }
+            let failed = installer_block_after_attempt(&attempt, |_| Err("offline".into()));
+            assert_eq!(failed, Some(RuntimeWriterBlock::ExitUnverified));
+        }
+    }
+
+    #[test]
+    fn installer_failures_distinguish_download_limits_from_writer_blocks() {
+        let mut output = installer_output(Some(22), "curl: (22) HTTP 403", false);
+        assert_eq!(installer_diagnostic(&output), None);
+        output.stdout = "CODEXHUB_GITHUB_RATE_LIMIT=yes".into();
+        assert_eq!(installer_diagnostic(&output), Some(RATE_LIMIT));
+        output.exit_code = Some(124);
+        output.stdout = "CODEXHUB_MIRROR_DOWNLOAD_TIMEOUT=yes".into();
+        assert_eq!(installer_diagnostic(&output), Some(MIRROR_TIMEOUT));
+        output.exit_code = Some(75);
+        output.stdout = "CODEXHUB_RUNTIME_WRITER_BLOCKED=active".into();
+        let active = installer_block_after_attempt(&output, |_| panic!("unexpected probe"));
+        assert_eq!(active, Some(RuntimeWriterBlock::Active));
+        output.exit_code = Some(76);
+        assert_eq!(
+            installer_block_after_attempt(&output, |_| panic!("rollback failed")),
+            Some(RuntimeWriterBlock::RollbackUnverified)
+        );
+        let refused = installer_output(Some(255), "remote port forwarding failed", false);
+        assert_eq!(
+            installer_block_after_attempt(&refused, |_| panic!("no writer")),
+            None
+        );
     }
 
     #[test]
