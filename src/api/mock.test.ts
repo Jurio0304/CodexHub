@@ -21,6 +21,16 @@ test("mock proxy supports configuration, pause, resume and restore without SSH",
   expect((await mockApi.setProxyTunnel(id, "stop", options)).enabled).toBe(false);
 });
 
+test("mock cleanup never authorizes a forced reconnect or changes the tunnel", async () => {
+  const id = "mock-cleanup";
+  const options = { remotePort: 42010, autoReconnect: true, autoRecover: false, restoreOnStartup: false };
+  const before = await mockApi.setProxyTunnel(id, "start", options);
+  await expect(mockApi.previewProxyCleanup(id)).rejects.toThrow("requires the Tauri desktop backend");
+  await expect(mockApi.forceReconnectProxy(id, "unverified")).rejects.toThrow("requires the Tauri desktop backend");
+  expect((await mockApi.listProxyTunnels()).find((s) => s.hostId === id)).toEqual(before);
+  await mockApi.setProxyTunnel(id, "stop", options);
+});
+
 test("Mock launch at login remains disabled because it cannot modify the operating system", async () => {
   await expect(mockApi.setLaunchAtLogin(true)).rejects.toThrow("requires the Tauri desktop backend");
   expect((await mockApi.getSettings()).launchAtLogin).toBe(false);

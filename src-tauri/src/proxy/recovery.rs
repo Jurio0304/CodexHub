@@ -28,7 +28,7 @@ pub(super) enum PortOwner {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Fingerprint {
     boot: String,
@@ -45,7 +45,7 @@ struct Fingerprint {
     port: u16,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Receipt {
     tunnel: String,
@@ -53,7 +53,7 @@ pub(super) struct Receipt {
     remote: Fingerprint,
 }
 
-fn hex(value: &str, n: usize) -> bool {
+pub(super) fn hex(value: &str, n: usize) -> bool {
     value.len() == n
         && value
             .bytes()
@@ -61,6 +61,10 @@ fn hex(value: &str, n: usize) -> bool {
 }
 
 impl Receipt {
+    pub(super) fn ssh_pid(&self) -> u32 {
+        self.remote.parent
+    }
+
     pub fn parse(data: &str, tunnel: String, local_pid: u32, port: u16) -> Option<Self> {
         if data.len() > 768 {
             return None;
@@ -230,19 +234,32 @@ fn child_gone(pid: u32) -> bool {
         && std::io::Error::last_os_error().raw_os_error() == Some(3)
 }
 
-fn request_script(receipt: &Receipt, key: &str, release: bool) -> Result<String, String> {
+enum Request<'a> {
+    Inspect,
+    Recover,
+    PreviewCleanup,
+    Force(&'a str),
+}
+
+fn request_script(receipt: &Receipt, key: &str, request: Request<'_>) -> Result<String, String> {
     let port = receipt.remote.port;
     if !receipt.valid(port) || !hex(key, 64) {
         return Err(CHECK.into());
     }
     let keeper = receipt.remote.keeper;
     let tunnel = &receipt.tunnel;
-    let action = if release { "!" } else { "?" };
+    let action = match request {
+        Request::Inspect => "?".to_owned(),
+        Request::Recover => "!".to_owned(),
+        Request::PreviewCleanup => "P".to_owned(),
+        Request::Force(nonce) if hex(nonce, 32) => format!("F{nonce}"),
+        Request::Force(_) => return Err(CHECK.into()),
+    };
     Ok(format!("set +x\npython3 -I -B - 2>/dev/null <<'CODEXHUB_GUARD_REQUEST'\n{CLIENT}\nprint('CODEXHUB_GUARD=' + request({port},{keeper},'{tunnel}',b'{key}',b'{action}'))\nCODEXHUB_GUARD_REQUEST\n")
         .replace("\r\n", "\n"))
 }
 
-fn response(output: &str, release: bool, gone: bool) -> Result<PortOwner, String> {
+fn guard_reply(output: &str) -> Result<&str, String> {
     let mut replies = output
         .lines()
         .filter_map(|s| s.strip_prefix("CODEXHUB_GUARD="));
@@ -250,19 +267,37 @@ fn response(output: &str, release: bool, gone: bool) -> Result<PortOwner, String
     if replies.next().is_some() {
         return Err(CHECK.into());
     }
-    match first {
-        Some("free") => Ok(PortOwner::Free),
-        Some("unknown") => Ok(PortOwner::Unknown),
-        Some("protected") if !release && !gone => Ok(PortOwner::Active),
-        Some("protected") => Ok(PortOwner::Protected),
-        Some("owned") if !release => Ok(if gone {
+    first.ok_or_else(|| CHECK.into())
+}
+
+fn response(output: &str, release: bool, gone: bool) -> Result<PortOwner, String> {
+    match guard_reply(output)? {
+        "free" => Ok(PortOwner::Free),
+        "unknown" => Ok(PortOwner::Unknown),
+        "protected" if !release && !gone => Ok(PortOwner::Active),
+        "protected" => Ok(PortOwner::Protected),
+        "owned" if !release => Ok(if gone {
             PortOwner::Recoverable
         } else {
             PortOwner::Active
         }),
-        Some("waiting" | "live") => Err(WAIT.into()),
+        "waiting" | "live" => Err(WAIT.into()),
         _ => Err(CHECK.into()),
     }
+}
+
+fn send(alias: &str, receipt: &Receipt, key: &str, request: Request<'_>) -> Result<String, String> {
+    let budget = if matches!(request, Request::Inspect) {
+        25_000
+    } else {
+        35_000
+    };
+    let script = request_script(receipt, key, request)?;
+    let out = ssh::run_ssh_script(alias, &script, budget).map_err(|_| CHECK)?;
+    if !out.success() {
+        return Err(CHECK.into());
+    }
+    Ok(out.stdout)
 }
 
 fn contact(alias: &str, receipt: &Receipt, key: &str, release: bool) -> Result<PortOwner, String> {
@@ -270,13 +305,34 @@ fn contact(alias: &str, receipt: &Receipt, key: &str, release: bool) -> Result<P
     if release && !gone {
         return Ok(PortOwner::Active);
     }
-    let script = request_script(receipt, key, release)?;
-    let budget = if release { 35_000 } else { 25_000 };
-    let out = ssh::run_ssh_script(alias, &script, budget).map_err(|_| CHECK)?;
-    if !out.success() {
-        return Err(CHECK.into());
+    let request = if release {
+        Request::Recover
+    } else {
+        Request::Inspect
+    };
+    response(&send(alias, receipt, key, request)?, release, gone)
+}
+
+// The WebView cannot select a PID, port or guardian. Re-read the full receipt on confirmation.
+pub(super) fn manual_request(
+    paths: &AppPaths,
+    cfg: &Saved,
+    cancel: &CancellationToken,
+    confirmation: Option<(&Receipt, &str)>,
+) -> Result<(Receipt, String), String> {
+    use super::cleanup::{CHANGED, UNVERIFIED};
+    let (receipt, key) = lookup(paths, cfg)?.ok_or(UNVERIFIED)?;
+    let request = match confirmation {
+        None => Request::PreviewCleanup,
+        Some((expected, nonce)) if expected == &receipt => Request::Force(nonce),
+        Some(_) => return Err(CHANGED.into()),
+    };
+    if !child_gone(receipt.local_pid) || cancel.is_cancelled() {
+        return Err(CHANGED.into());
     }
-    response(&out.stdout, release, gone)
+    let out = send(&cfg.alias, &receipt, &key, request).map_err(|_| UNVERIFIED)?;
+    let reply = guard_reply(&out).map_err(|_| UNVERIFIED)?;
+    Ok((receipt, reply.to_owned()))
 }
 
 // A preview cannot request release. Pin this observation across the worker's second lookup.
@@ -357,13 +413,19 @@ mod tests {
             capability("installation", "app", "target", "fixture", &replaced).unwrap(),
             key
         );
-        let read = request_script(&receipt, &key, false).unwrap();
+        let read = request_script(&receipt, &key, Request::Inspect).unwrap();
         assert!(read.contains(",b'?'"));
         assert!(!read.contains("pidfd_send_signal"));
         assert!(!read.contains(",b'!'"));
         assert!(!handshake(26111, &receipt.tunnel).contains(&key));
         assert!(!serde_json::to_string(&receipt).unwrap().contains(&key));
-        assert!(request_script(&receipt, "invalid'", true).is_err());
+        assert!(request_script(&receipt, "invalid'", Request::Recover).is_err());
+        let preview = request_script(&receipt, &key, Request::PreviewCleanup).unwrap();
+        assert!(preview.contains(",b'P')") && !preview.contains("pidfd_send_signal"));
+        assert!(request_script(&receipt, &key, Request::Force("bad'")).is_err());
+        let nonce = "c".repeat(32);
+        let force = request_script(&receipt, &key, Request::Force(&nonce)).unwrap();
+        assert!(force.contains(&format!(",b'F{nonce}')")));
         for invalid in [
             DATA.replace("1003.slice", "123.slice"),
             DATA.replace("26111", "26112"),

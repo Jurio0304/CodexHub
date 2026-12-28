@@ -1,5 +1,5 @@
 use super::{
-    host,
+    cleanup, host,
     recovery::{self, PortOwner},
     remote, store, takeover, transport, Hub, Phase, Saved, Slot, Status,
 };
@@ -108,6 +108,7 @@ pub(super) struct Job {
     cancel: CancellationToken,
     cfg: Saved,
     journal: Journal,
+    cleanup: Option<cleanup::Approval>,
 }
 impl Job {
     pub fn new(hub: Hub, s: &Slot, journal: Journal) -> Self {
@@ -117,7 +118,13 @@ impl Job {
             cancel: s.cancel.clone(),
             cfg: s.saved.clone(),
             journal,
+            cleanup: None,
         }
+    }
+
+    pub(super) fn with_cleanup(mut self, approval: cleanup::Approval) -> Self {
+        self.cleanup = Some(approval);
+        self
     }
 
     fn update(&self, f: impl FnOnce(&mut Status)) {
@@ -172,6 +179,7 @@ impl Job {
                 }
                 s.retry_in_secs = None;
                 s.retries = retries;
+                s.cleanup_candidate = false;
             });
             let started = Instant::now();
             let result = if self.cfg.adoption.is_some() {
@@ -226,7 +234,21 @@ impl Job {
     }
 
     async fn follow_authenticated(&mut self) -> Result<String, String> {
-        let (mut link, latency, manual) = self.connect().await?;
+        // Consume before preflight. Even a failed SSH check cannot turn a retry into a force action.
+        let cleanup = self.cleanup.take();
+        let forced = cleanup.is_some();
+        let result = self.connect(cleanup).await;
+        if forced || result.is_ok() {
+            let mut slots = self.hub.slots()?;
+            if let Some(slot) = slots
+                .get_mut(&self.cfg.host_id)
+                .filter(|_| !self.cancel.is_cancelled())
+            {
+                slot.cleaning = false;
+                slot.approval = None;
+            }
+        }
+        let (mut link, latency, manual) = result?;
         if self.cancel.is_cancelled() {
             return Err("Cancelled.".into());
         }
@@ -234,10 +256,16 @@ impl Job {
             s.local_port = Some(link.upstream);
             s.latency_ms = Some(latency);
             s.recovery_available = Some(link.receipt.is_some());
+            s.restart_id = None;
+            s.cleanup_candidate = false;
             s.message = None;
         });
         self.complete(false, manual);
-        Ok(self.monitor(&mut link).await)
+        let error = self.monitor(&mut link).await;
+        // With both policies off there may be no worker retry to discover a protected
+        // fixed port. Offer inspection only. The guardian must still prove ownership.
+        self.update(offer_manual_inspection);
+        Ok(error)
     }
 
     fn attached_alive(&self) -> bool {
@@ -440,7 +468,13 @@ impl Job {
             cfg.options.remote_port.is_none(),
         ) {
             PortDecision::Wait => return Err(recovery::WAIT.into()),
-            PortDecision::Protect => return Err(recovery::PROTECTED.into()),
+            PortDecision::Protect => {
+                // A verified guard may have automatic recovery disabled. Unknown owners stay protected.
+                if matches!(seen.owner, PortOwner::Protected | PortOwner::Recoverable) {
+                    self.update(|s| s.cleanup_candidate = true);
+                }
+                return Err(recovery::PROTECTED.into());
+            }
             PortDecision::Recover => {
                 self.journal.recovery(cfg)?;
                 self.journal.note(
@@ -450,11 +484,15 @@ impl Job {
                 let paths = self.hub.paths.clone();
                 let previous = cfg.clone();
                 let cancel = self.cancel.clone();
-                blocking(move || {
+                let result = blocking(move || {
                     validate_target(&paths, &previous)?;
                     recovery::reclaim(&paths, &previous, &seen, &cancel)
                 })
-                .await?;
+                .await;
+                if matches!(&result, Err(error) if error == recovery::WAIT) {
+                    self.update(|s| s.cleanup_candidate = true);
+                }
+                result?;
                 self.journal.note(recovery::RECONNECTING);
                 self.update(|s| s.message = Some(recovery::RECONNECTING.into()));
             }
@@ -471,7 +509,11 @@ impl Job {
             }
             PortDecision::Free => {}
         }
-        // Reinspect after release. A different listener may have won the bind race.
+        Self::reinspect(cfg).await
+    }
+
+    // Reinspect after either release path. A different listener may have won the bind race.
+    async fn reinspect(cfg: &Saved) -> Result<remote::Inspection, String> {
         let (alias, port) = (cfg.alias.clone(), cfg.port);
         let info = blocking(move || remote::inspect(&alias, port)).await?;
         if !info.port_available {
@@ -480,7 +522,10 @@ impl Job {
         Ok(info)
     }
 
-    async fn connect(&mut self) -> Result<(transport::Connection, u64, bool), String> {
+    async fn connect(
+        &mut self,
+        cleanup: Option<cleanup::Approval>,
+    ) -> Result<(transport::Connection, u64, bool), String> {
         let hub = self.hub.clone();
         let _permit = tokio::select! {
             _=self.cancel.cancelled()=>return Err("Cancelled.".into()),
@@ -501,7 +546,32 @@ impl Job {
             Ok((ports, info))
         })
         .await?;
-        let info = self.resolve_port(&mut cfg, info).await?;
+        let info = if let Some(approval) = cleanup {
+            if info.port_available {
+                self.journal
+                    .note("The old listener already closed. No signal was requested.");
+                info
+            } else {
+                self.journal.note(&format!(
+                    "Confirmed cleanup of the previous tunnel with {} client connection(s).",
+                    approval.connections
+                ));
+                let paths = self.hub.paths.clone();
+                let previous = cfg.clone();
+                let cancel = self.cancel.clone();
+                let result = blocking(move || approval.release(&paths, &previous, &cancel)).await;
+                if result.is_err() {
+                    self.update(|s| s.cleanup_candidate = true);
+                }
+                result?;
+                let info = Self::reinspect(&cfg).await?;
+                self.journal.note(recovery::RECONNECTING);
+                self.update(|s| s.message = Some(recovery::RECONNECTING.into()));
+                info
+            }
+        } else {
+            self.resolve_port(&mut cfg, info).await?
+        };
         if self.cancel.is_cancelled() {
             return Err("Cancelled.".into());
         }
@@ -632,6 +702,13 @@ impl Job {
     }
 }
 
+fn offer_manual_inspection(status: &mut Status) {
+    status.cleanup_candidate = status.recovery_available == Some(true)
+        && status.options.remote_port.is_some()
+        && !status.options.auto_recover
+        && !status.adopted;
+}
+
 #[derive(Debug, PartialEq)]
 enum PortDecision {
     Free,
@@ -651,7 +728,7 @@ fn port_decision(owner: PortOwner, enabled: bool, automatic: bool) -> PortDecisi
     }
 }
 
-fn validate_target(paths: &crate::AppPaths, cfg: &Saved) -> Result<(), String> {
+pub(super) fn validate_target(paths: &crate::AppPaths, cfg: &Saved) -> Result<(), String> {
     let h = host(paths, &cfg.host_id)?;
     if h.host_alias != cfg.alias || store::identity(&h)? != cfg.identity {
         return Err("SSH target changed. Refresh Hosts before reconnecting.".into());
@@ -708,6 +785,38 @@ fn terminal_failure(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_guarded_disconnect_can_be_inspected_with_both_automatic_options_off() {
+        let cfg = Saved {
+            host_id: "fixture".into(),
+            alias: "fixture".into(),
+            identity: "target".into(),
+            options: super::super::Options {
+                remote_port: Some(17892),
+                auto_recover: false,
+                auto_reconnect: false,
+                restore_on_startup: false,
+            },
+            port: 17892,
+            enabled: true,
+            paused: false,
+            restore_pending: false,
+            installed: true,
+            legacy: false,
+            adoption: None,
+            detached: false,
+        };
+        let mut status = cfg.status();
+        offer_manual_inspection(&mut status);
+        assert!(!status.cleanup_candidate);
+        status.recovery_available = Some(true);
+        offer_manual_inspection(&mut status);
+        assert!(status.cleanup_candidate);
+        status.adopted = true;
+        offer_manual_inspection(&mut status);
+        assert!(!status.cleanup_candidate);
+    }
+
     #[test]
     fn only_authenticated_receipts_with_policy_allow_release() {
         for auto in [true, false] {

@@ -1,5 +1,6 @@
 //! Per-host proxy intent is durable. SSH children and counters belong to this app process.
 mod attached;
+mod cleanup;
 mod external;
 mod recovery;
 mod relay;
@@ -8,6 +9,8 @@ mod store;
 mod takeover;
 mod transport;
 mod worker;
+
+pub(crate) use cleanup::*;
 
 use crate::{
     ensure_task_storage_healthy, jobs, run_blocking_command, storage, AppPaths, AppState, Host,
@@ -77,6 +80,8 @@ pub(crate) struct Status {
     legacy: bool,
     adopted: bool,
     recovery_available: Option<bool>,
+    cleanup_candidate: bool,
+    restart_id: Option<String>,
     needs_reconnect: bool,
 }
 
@@ -112,6 +117,9 @@ struct Slot {
     gate: Arc<tokio::sync::Mutex<()>>,
     attached: Option<attached::Attached>,
     lease: Option<std::fs::File>,
+    // Approvals never survive a worker replacement, application restart or successful reconnect.
+    approval: Option<cleanup::Approval>,
+    cleaning: bool,
 }
 impl Slot {
     fn new(saved: Saved) -> Self {
@@ -122,6 +130,8 @@ impl Slot {
             gate: Default::default(),
             attached: None,
             lease: None,
+            approval: None,
+            cleaning: false,
         }
     }
 }
@@ -407,6 +417,9 @@ fn schedule(
         if slot.status.phase == Phase::Stopping {
             return Err("Wait for the remote restore to finish.".into());
         }
+        if slot.cleaning {
+            return Err(cleanup::IN_PROGRESS.into());
+        }
         if cfg.identity != slot.saved.identity && (slot.saved.enabled || slot.saved.restore_pending)
         {
             return Err(
@@ -542,6 +555,7 @@ fn schedule(
         }
     }
     slot.cancel.cancel();
+    slot.approval = None;
     if action == Action::Detach {
         let gate = slot.gate.clone();
         // Wait for a reconnect worker to release its SSH child before returning the blank row.
@@ -556,6 +570,9 @@ fn schedule(
     }
     slot.cancel = hub.closing.child_token();
     slot.status = cfg.status();
+    if action == Action::Restart && cfg.adoption.is_none() {
+        slot.status.restart_id = Some(task_id);
+    }
     slot.saved = cfg.clone();
     if run {
         slot.status.phase = if cfg.restore_pending {

@@ -22,6 +22,8 @@ export const commandPolicies = {
   refresh_proxy_tunnels: { effect: "remote-write", liveSsh: true, sensitiveInput: false },
   preview_proxy_tunnel: { effect: "read", liveSsh: true, sensitiveInput: false },
   set_proxy_tunnel: { effect: "remote-write", liveSsh: true, sensitiveInput: false },
+  preview_proxy_cleanup: { effect: "read", liveSsh: true, sensitiveInput: false, sensitiveOutput: true },
+  force_reconnect_proxy: { effect: "remote-write", liveSsh: true, sensitiveInput: true },
   choose_close_button_behavior: { effect: "local-write", liveSsh: false, sensitiveInput: false },
   get_ssh_status: { effect: "read", liveSsh: false, sensitiveInput: false },
   generate_ed25519_key: { effect: "local-write", liveSsh: false, sensitiveInput: false },

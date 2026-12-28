@@ -1547,6 +1547,13 @@ export const mockApi: CodexHubApi = {
       latencyMs: 24
     };
   },
+  // A simulated tunnel has no SSH guardian that could authorize a cleanup.
+  previewProxyCleanup: async () => {
+    throw new Error("Tunnel cleanup requires the Tauri desktop backend.");
+  },
+  forceReconnectProxy: async () => {
+    throw new Error("Tunnel cleanup requires the Tauri desktop backend.");
+  },
   setProxyTunnel: async (hostId, action, options) => {
     const last = mockTunnels.get(hostId);
     if (action === "detach") {

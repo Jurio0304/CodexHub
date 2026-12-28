@@ -25,6 +25,7 @@ import type {
   ProfileImportExport,
   ProfilePatch,
   ProxyAction,
+  ProxyCleanupPreview,
   ProxyOptions,
   ProxyPreview,
   ProxyStatus,
@@ -84,6 +85,8 @@ export type CodexHubApi = {
   refreshProxyTunnels: (hostIds: string[]) => Promise<ProxyStatus[]>;
   previewProxyTunnel: (hostId: string, remotePort: number | null) => Promise<ProxyPreview>;
   setProxyTunnel: (hostId: string, action: ProxyAction, options: ProxyOptions) => Promise<ProxyStatus>;
+  previewProxyCleanup: (hostId: string) => Promise<ProxyCleanupPreview>;
+  forceReconnectProxy: (hostId: string, confirmationId: string) => Promise<ProxyStatus>;
   onProxyNavigate: (handler: () => void) => Promise<UnlistenFn>;
   getSettings: () => Promise<AppSettings>;
   saveSettings: (settings: AppSettings) => Promise<SettingsSaveResult>;

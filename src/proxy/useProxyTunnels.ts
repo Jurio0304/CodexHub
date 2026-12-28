@@ -99,15 +99,20 @@ export function useProxyTunnels({ enabled, visible, onNavigate, onDisconnect }: 
   }, [enabled, refresh, visible]);
 
   // Ignore an older in-flight list response after an action returns a fresher status.
-  const apply = useCallback(async (hostId: string, action: ProxyAction, options: ProxyOptions) => {
-    const status = await api.setProxyTunnel(hostId, action, options);
+  const accept = useCallback((status: ProxyStatus) => {
     generation.current++;
-    snapshot.current = [...snapshot.current.filter((item) => item.hostId !== hostId), status];
+    snapshot.current = [...snapshot.current.filter((item) => item.hostId !== status.hostId), status];
     setStatuses(snapshot.current);
     return status;
   }, []);
 
-  return { statuses, error, listeningError, refresh, discover, discovering, apply };
+  const apply = useCallback(async (hostId: string, action: ProxyAction, options: ProxyOptions) =>
+    accept(await api.setProxyTunnel(hostId, action, options)), [accept]);
+
+  const forceReconnect = useCallback(async (hostId: string, confirmationId: string) =>
+    accept(await api.forceReconnectProxy(hostId, confirmationId)), [accept]);
+
+  return { statuses, error, listeningError, refresh, discover, discovering, apply, forceReconnect };
 }
 
 export type ProxyTunnels = ReturnType<typeof useProxyTunnels>;

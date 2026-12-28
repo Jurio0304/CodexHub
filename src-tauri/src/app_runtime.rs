@@ -76,6 +76,8 @@ pub fn run() {
             list_proxy_tunnels,
             refresh_proxy_tunnels,
             preview_proxy_tunnel,
+            preview_proxy_cleanup,
+            force_reconnect_proxy,
             set_proxy_tunnel,
             choose_close_button_behavior,
             get_ssh_status,

@@ -96,6 +96,8 @@ impl Saved {
             local_port: self.adoption.as_ref().map(|a| a.local_port),
             adopted: self.adoption.as_ref().is_some_and(|a| !a.pending),
             recovery_available: None,
+            cleanup_candidate: false,
+            restart_id: None,
             remote_port: (!self.detached).then_some(self.port),
             latency_ms: None,
             bytes_up: 0,

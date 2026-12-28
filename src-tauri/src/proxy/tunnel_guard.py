@@ -3,8 +3,10 @@ import hmac
 import json
 import os
 from pathlib import Path
+import platform
 import pwd
 import re
+import secrets
 import select
 import signal
 import socket
@@ -19,6 +21,7 @@ DEADLINE = 120
 RECHECK = 45
 # A reconnect can prove the old local child has exited. Allow normal SSH teardown first.
 GRACE = 10
+CONFIRM_TTL = 90
 REQUEST = b'CONNECT auth.openai.com:443 HTTP/1.1\r\nHost: auth.openai.com:443\r\n\r\n'
 
 
@@ -27,7 +30,7 @@ def require(ok):
         raise ValueError('unverified')
 
 
-def sockets(port):
+def socket_rows(port):
     for name in ('tcp', 'tcp6'):
         path = PROC / 'net' / name
         if name == 'tcp6' and not path.exists():
@@ -38,7 +41,12 @@ def sockets(port):
             fields = row.split()
             addr, number = fields[1].split(':')
             if int(number, 16) == port:
-                yield addr, fields[3], int(fields[7]), int(fields[9])
+                yield addr, fields[3], int(fields[7]), int(fields[9]), fields[2]
+
+
+def sockets(port):
+    for row in socket_rows(port):
+        yield row[:4]
 
 
 def loopback(port):
@@ -55,6 +63,21 @@ def idle(port, expected):
             all(state in ('0A', '08', '06') for _, state, _, _ in rows))
 
 
+def manual_clients(port, expected):
+    # Pin each accepted socket, including its peer. Queues and byte counts can change.
+    listeners, clients = [], set()
+    for addr, state, uid, inode, peer in socket_rows(port):
+        if state == '0A':
+            listeners.append((addr, uid, inode))
+        elif state not in ('08', '06'):
+            if state != '01' or inode <= 0:
+                return None  # A transitioning or unaccepted socket has no stable identity.
+            require(addr == '0100007F' and uid == expected['uid'] and inode != expected['inode'])
+            clients.add((addr, uid, inode, peer))
+    require(listeners == [('0100007F', expected['uid'], expected['inode'])])
+    return clients
+
+
 def process(pid, uid, children):
     d = PROC / str(pid)
     st = (d / 'stat').read_bytes().rsplit(b') ', 1)[1].split()
@@ -65,20 +88,111 @@ def process(pid, uid, children):
     return int(st[1]), int(st[19]), (d / 'comm').read_text().strip()
 
 
+def session_scope(parent, uid):
+    # Hybrid hosts list v1 controllers and one unified hierarchy in the same file.
+    lines = (PROC / str(parent) / 'cgroup').read_text().splitlines()
+    unified = [line[3:] for line in lines if line.startswith('0::')]
+    require(len(unified) == 1)
+    scope = unified[0]
+    require(re.fullmatch(r'/user\.slice/user-%d\.slice/session-[0-9]+\.scope' % uid, scope))
+    roots = (CGROUP, CGROUP / 'unified')
+    found = [root for root in roots if (root / scope[1:] / 'cgroup.procs').exists()]
+    require(len(found) == 1 and found[0] == roots[int(len(lines) > 1)])
+    return scope, found[0]
+
+
+def diag_listeners(family):
+    # Request the same TCP LISTEN dump from Linux that newer ss versions display.
+    # Validate every frame through NLMSG_DONE. A truncated dump cannot prove uniqueness.
+    seq = os.getpid()
+    req = struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 0, 0, 1 << 10) + bytes(48)
+    deadline = time.monotonic() + 2
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 4) as net:  # NETLINK_SOCK_DIAG
+        net.bind((0, 0))
+        net.sendto(struct.pack('=IHHII', 16 + len(req), 20, 0x301, seq, 0) + req, (0, 0))
+        while True:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0)
+            net.settimeout(remaining)
+            buf, _, flags, peer = net.recvmsg(262144)
+            require(buf and peer == (0, 0) and not (flags & socket.MSG_TRUNC))
+            pos = 0
+            while pos < len(buf):
+                require(pos + 16 <= len(buf))
+                size, kind, fl, reply_seq, _ = struct.unpack_from('=IHHII', buf, pos)
+                require(reply_seq == seq and size >= 16 and pos + size <= len(buf) and not (fl & 0x10))
+                msg = buf[pos + 16:pos + size]
+                pos += (size + 3) & ~3
+                if kind == 3:  # NLMSG_DONE
+                    require(pos == len(buf) and (not msg or msg == bytes(4)))
+                    return
+                require(kind == 20 and len(msg) >= 72 and msg[0] == family and msg[1] == 10)
+                uid, inode = struct.unpack_from('=II', msg, 64)
+                port = struct.unpack_from('!H', msg, 4)[0]
+                addr = socket.inet_ntop(family, msg[8:12 if family == socket.AF_INET else 24])
+                attrs = {}
+                offset = 72
+                while offset < len(msg):
+                    require(offset + 4 <= len(msg))
+                    length, attr = struct.unpack_from('=HH', msg, offset)
+                    require(length >= 4 and offset + length <= len(msg))
+                    if attr == 21:  # INET_DIAG_CGROUP_ID
+                        require(attr not in attrs and length == 12)
+                        attrs[attr] = msg[offset + 4:offset + length]
+                    offset += (length + 3) & ~3
+                require(offset == len(msg))
+                yield addr, port, uid, inode, attrs
+
+
 def listener_scope(port, uid, inode, parent):
-    # An unprivileged SSH user often cannot read sshd's /proc/PID/fd. The listener must
-    # belong to the same dedicated login scope, never merely the same uid or address.
-    group = (PROC / str(parent) / 'cgroup').read_text().strip()
-    require(re.fullmatch(r'0::/user\.slice/user-%d\.slice/session-[0-9]+\.scope' % uid, group))
-    scope = group[3:]
-    ss = next(p for p in ('/usr/bin/ss', '/usr/sbin/ss', '/bin/ss', '/sbin/ss') if os.path.isfile(p))
-    out = subprocess.check_output([ss, '-Hlnte'], timeout=2, stderr=subprocess.DEVNULL,
-                                  env={'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'})
-    rows = [s.split() for s in out.decode('ascii', 'replace').splitlines()
-            if 'cgroup:' + scope in s.split()]
-    require(len(rows) == 1 and rows[0][0] == 'LISTEN' and rows[0][3] == '127.0.0.1:%d' % port)
-    require('uid:%d' % uid in rows[0] and 'ino:%d' % inode in rows[0])
+    # A missing ss field permits a kernel lookup. Conflicting evidence always vetoes release.
+    scope, root = session_scope(parent, uid)
+    ss = next((p for p in ('/usr/bin/ss', '/usr/sbin/ss', '/bin/ss', '/sbin/ss')
+               if os.path.isfile(p)), None)
+    if ss:
+        out = subprocess.check_output([ss, '-Hlnte'], timeout=2, stderr=subprocess.DEVNULL,
+                                      env={'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'})
+        rows = [line.split() for line in out.decode('ascii', 'replace').splitlines()]
+        matches = [row for row in rows if 'ino:%d' % inode in row]
+        require(len(matches) == 1 and matches[0][0] == 'LISTEN' and
+                matches[0][3] == '127.0.0.1:%d' % port and 'uid:%d' % uid in matches[0])
+        if any(token.startswith('cgroup:') for row in rows for token in row):
+            require([row for row in rows if 'cgroup:' + scope in row] == matches)
+            return scope
+    group_id = (root / scope[1:]).stat().st_ino
+    require(group_id > 0)
+    listeners = []
+    for family in (socket.AF_INET, socket.AF_INET6):
+        for addr, number, owner, ino, attrs in diag_listeners(family):
+            require(len(attrs.get(21, b'')) == 8)
+            if int.from_bytes(attrs[21], sys.byteorder) == group_id:
+                listeners.append((addr, number, owner, ino))
+    require(listeners == [('127.0.0.1', port, uid, inode)])
     return scope
+
+
+def linux_pidfd(parent):
+    # CPython before 3.9 lacks pidfd wrappers. Use only the Linux x86-64 syscall ABI.
+    import ctypes
+    require(sys.platform == 'linux' and platform.machine() == 'x86_64' and struct.calcsize('P') == 8)
+    syscall = ctypes.CDLL(None, use_errno=True).syscall
+    syscall.restype = ctypes.c_long
+    fd = syscall(434, ctypes.c_int(parent), ctypes.c_uint(0))  # pidfd_open
+    require(fd >= 0)
+
+    def send_signal(handle, sig):
+        require(handle == fd and sig == signal.SIGTERM)
+        require(syscall(424, ctypes.c_int(fd), ctypes.c_int(sig),  # pidfd_send_signal
+                        ctypes.c_void_p(), ctypes.c_uint(0)) == 0)
+
+    return fd, send_signal
+
+
+def pin_parent(parent):
+    if callable(getattr(os, 'pidfd_open', None)) and callable(getattr(signal, 'pidfd_send_signal', None)):
+        # A failed native operation (including permission denial) must never be retried by syscall.
+        return os.pidfd_open(parent), signal.pidfd_send_signal
+    return linux_pidfd(parent)
 
 
 def snapshot(port):
@@ -98,7 +212,9 @@ def snapshot(port):
     require(priv_name in ('sshd', 'sshd-session'))
     ppid, born, program = process(keeper, uid, [])
     require(ppid == parent and program.startswith('python3'))
-    members = (CGROUP / scope[1:] / 'cgroup.procs').read_text().split()
+    current_scope, root = session_scope(parent, uid)
+    require(current_scope == scope)
+    members = (root / scope[1:] / 'cgroup.procs').read_text().split()
     require(sorted(map(int, members)) == sorted((priv, parent, keeper)))
     return dict(boot=(PROC / 'sys/kernel/random/boot_id').read_text().strip(),
                 uid=uid, parent=parent, start=start, priv=priv, priv_start=priv_start,
@@ -126,11 +242,12 @@ class Guard:
         self.port = port
         self.enabled = self.spent = False
         self.key = None
+        self.preview = None
         self.last = time.monotonic()
         self.initial = snapshot(port)
         # Pin only our own unprivileged sshd parent. Never accept a PID from a request.
-        self.fd = os.pidfd_open(self.initial['parent'])
-        require(hasattr(signal, 'pidfd_send_signal') and self.matches())
+        self.fd, self.send_signal = pin_parent(self.initial['parent'])
+        require(self.matches())
         self.control = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.control.bind('\0codexhub.' + tunnel)
         self.control.listen(2)
@@ -159,9 +276,53 @@ class Guard:
         if (not self.matches() or not idle(self.port, self.initial) or
                 os.getppid() != self.initial['parent'] or pending(0)):
             return b'waiting'
+        return self.terminate()
+
+    def terminate(self):
         self.spent = True
-        signal.pidfd_send_signal(self.fd, signal.SIGTERM)
+        self.send_signal(self.fd, signal.SIGTERM)
         return b'sent'
+
+    def manual(self, action, conn):
+        # Manual approval is scoped to this guardian and never changes its automatic policy.
+        allowed = expires = None
+        if action != b'P':
+            if not self.preview or not hmac.compare_digest(action[1:], self.preview[0]):
+                return b'changed'
+            _, expires, allowed = self.preview
+        self.preview = None  # Consume a matching confirmation even if a later check vetoes it.
+        now = time.monotonic()
+        if self.spent or (expires is not None and now >= expires):
+            return b'changed'
+        if now - self.last < GRACE:
+            return b'waiting'
+        # Two silent challenges, with identity and client checks before, between and after.
+        for step in range(3):
+            if pending(0):
+                return b'waiting'
+            if not self.matches():
+                return b'unknown'
+            clients = manual_clients(self.port, self.initial)
+            if clients is None or (allowed is not None and not clients.issubset(allowed)):
+                return b'changed'
+            allowed = clients
+            if step == 2:
+                break
+            if not silent(self.port):
+                return b'live'
+            if pending(0.6):
+                return b'waiting'
+        # A lost requester, a fresh heartbeat or SSH EOF invalidates both steps.
+        if os.getppid() != self.initial['parent'] or select.select([conn], [], [], 0)[0] or pending(0):
+            return b'waiting'
+        now = time.monotonic()
+        if action == b'P':
+            nonce = secrets.token_hex(16).encode()
+            self.preview = (nonce, now + CONFIRM_TTL, allowed)
+            return b'ready:%s:%d:%d' % (nonce, len(allowed), int(now - self.last))
+        if now >= expires:
+            return b'changed'
+        return self.terminate()
 
     def serve(self):
         conn, _ = self.control.accept()
@@ -169,14 +330,21 @@ class Guard:
             conn.settimeout(1)
             _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             require(uid == os.getuid() and self.key is not None)
-            message = conn.recv(66)
-            require(len(message) == 65 and hmac.compare_digest(message[1:], self.key))
-            require(self.matches())
-            if message[:1] == b'?':
-                reply = b'owned' if self.enabled else b'protected'
+            # One byte past the longest frame rejects oversized SEQPACKET messages.
+            message = conn.recv(98)
+            action = message[:-64]
+            require(hmac.compare_digest(message[-64:], self.key))
+            if action == b'P' or re.fullmatch(b'F[0-9a-f]{32}', action):
+                try:
+                    reply = self.manual(action, conn)
+                except Exception:
+                    reply = b'unknown'
             else:
-                require(message[:1] == b'!')
-                reply = self.release(True)
+                require(action in (b'?', b'!') and self.matches())
+                if action == b'?':
+                    reply = b'owned' if self.enabled else b'protected'
+                else:
+                    reply = self.release(True)
             conn.sendall(reply)
 
     def run(self):
@@ -201,6 +369,7 @@ class Guard:
                 if not pulse or pulse.strip(b'01'):
                     return
                 self.enabled = pulse[-1:] == b'1'
+                self.preview = None
                 self.last = time.monotonic()
                 retry = 0
                 continue

@@ -10,6 +10,7 @@ vi.mock("./invoke", () => ({
   requiredInvoke: invokeMocks.requiredInvoke
 }));
 
+import { commandPolicies } from "./commands";
 import { desktopApi } from "./desktop";
 
 beforeEach(() => {
@@ -32,6 +33,24 @@ test("desktop proxy reads, probes and writes are separate operations", async () 
     ["set_proxy_tunnel", { hostId: "host-a", action: "start", options }],
     ["set_proxy_tunnel", { hostId: "host-a", action: "detach", options }]
   ]);
+});
+
+test("tunnel cleanup sends only the host and preview confirmation to the separate write command", async () => {
+  const preview = {
+    confirmationId: "one-use", remotePort: 42000, sshPid: 202,
+    connections: 3, heartbeatSeconds: 120, expiresInSecs: 90
+  };
+  invokeMocks.requiredInvoke.mockResolvedValueOnce(preview);
+  const result = await desktopApi.previewProxyCleanup("host-a");
+  expect(result).toEqual(preview);
+  expect(invokeMocks.requiredInvoke.mock.calls).toEqual([["preview_proxy_cleanup", { hostId: "host-a" }]]);
+  invokeMocks.requiredInvoke.mockRejectedValueOnce(new Error("Expired confirmation"));
+  await expect(desktopApi.forceReconnectProxy("host-a", result.confirmationId)).rejects.toThrow("Expired confirmation");
+  expect(invokeMocks.requiredInvoke.mock.calls.slice(1)).toEqual([
+    ["force_reconnect_proxy", { hostId: "host-a", confirmationId: "one-use" }]
+  ]);
+  expect(commandPolicies.preview_proxy_cleanup).toMatchObject({ effect: "read", liveSsh: true, sensitiveOutput: true });
+  expect(commandPolicies.force_reconnect_proxy).toMatchObject({ effect: "remote-write", liveSsh: true, sensitiveInput: true });
 });
 
 test("desktop host tests and resource samples share the default timeout", async () => {

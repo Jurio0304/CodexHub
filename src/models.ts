@@ -84,10 +84,20 @@ export type ProxyPreview = {
   remotePort: number;
   latencyMs: number;
 };
+export type ProxyCleanupPreview = {
+  confirmationId: string;
+  remotePort: number;
+  sshPid: number;
+  connections: number;
+  heartbeatSeconds: number;
+  expiresInSecs: number;
+};
 export type ProxyStatus = {
   hostId: string;
   adopted?: boolean;
   recoveryAvailable?: boolean | null;
+  cleanupCandidate?: boolean;
+  restartId?: string | null;
   options: ProxyOptions;
   enabled: boolean;
   phase: "off" | "starting" | "running" | "retrying" | "stopping" | "paused" | "error";

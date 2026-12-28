@@ -174,9 +174,9 @@
 .proxyHost[data-phase="running"] { background: color-mix(in srgb, var(--ch-success) 4%, transparent); }
 .proxyHost:hover { background: color-mix(in srgb, var(--ch-accent) 4%, transparent); }
 .proxyHost[data-selected="true"], .proxyBatch { background: var(--ch-accent-soft); }
-.proxyHost > p, .proxyAdoption { padding: 0 var(--proxy-inset) 10px calc(var(--proxy-inset) + 24px); }
-.proxyAdoption p { flex: 1 1 260px; }
-.proxyAdoption > button { flex: none; }
+.proxyHost > p, .proxyHostNotice { padding: 0 var(--proxy-inset) 10px calc(var(--proxy-inset) + 24px); }
+.proxyHostNotice p { flex: 1 1 260px; }
+.proxyHostNotice > button { flex: none; }
 .proxyBatch { padding: 9px var(--proxy-inset); color: var(--ch-accent-strong); }
 .proxyBatch > :last-child { margin-left: auto; }
 .proxyIdentity, .proxyIdentity button, .proxyToggle, .proxyPhase, .proxyAmount, .proxyRowButtons {
@@ -253,6 +253,18 @@
 .proxyPreviewRows { display: grid; max-height: 42vh; overflow: auto; gap: 8px; }
 .proxyPreviewRow { display: grid; justify-items: start; gap: 7px; padding: 12px; border-radius: var(--radius-md); background: var(--surface-muted); overflow-wrap: anywhere; }
 .proxyCheckInfo { gap: 4px 18px; }
+.proxyCleanupFacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+  gap: 12px 20px;
+  margin: 0;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  overflow-wrap: anywhere;
+}
+.proxyCleanupFacts dt { color: var(--text-muted); font-size: .8rem; }
+.proxyCleanupFacts dd { margin: 3px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .proxyTrafficTitle { display: none; }
 @container (max-width: 960px) {
@@ -302,7 +314,7 @@
   .proxyHeading { gap: 10px; }
   .proxyTools { flex: 1 1 270px; }
   .proxyTools .ch-search-box { flex: 1 1 140px; }
-  .proxyHost > p, .proxyAdoption, .proxyDetails { padding-left: var(--proxy-inset); }
+  .proxyHost > p, .proxyHostNotice, .proxyDetails { padding-left: var(--proxy-inset); }
 }
 @container (max-width: 519px) {
   .proxyLocalSettings, .proxyLocalSettings:lang(en) { grid-template-columns: minmax(0, 1fr); }

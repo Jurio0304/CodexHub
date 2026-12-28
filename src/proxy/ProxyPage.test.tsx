@@ -1,9 +1,9 @@
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import { uiCopy } from "../App";
+import { uiCopy, type UICopy } from "../App";
 import { api } from "../api";
-import type { ProxyPreview, ProxyStatus } from "../models";
+import type { ProxyCleanupPreview, ProxyPreview, ProxyStatus } from "../models";
 import { defaultSettings } from "../settings";
 import ProxyPage from "./ProxyPage";
 import { useProxyTunnels, type ProxyTunnels } from "./useProxyTunnels";
@@ -20,22 +20,33 @@ const adopted: ProxyStatus = {
   latencyMs: 10, bytesUp: 0, bytesDown: 0, connections: 0, retries: 0, retryInSecs: null,
   message: null, legacy: true, needsReconnect: false
 };
+const stalled: ProxyStatus = {
+  ...adopted, phase: "retrying", legacy: false, adopted: false, cleanupCandidate: true,
+  retries: 3, retryInSecs: 57, message: "The previous tunnel is still active or closing."
+};
+const preview: ProxyCleanupPreview = {
+  confirmationId: "first", remotePort: 47100, sshPid: 12345, connections: 3, heartbeatSeconds: 290, expiresInSecs: 60
+};
 
-function page(statuses: ProxyStatus[] = []) {
+function page(statuses: ProxyStatus[] = [], copy: UICopy = uiCopy.en) {
   vi.spyOn(api, "detectTunnelProxy").mockResolvedValue(7901);
   const probe = vi.spyOn(api, "previewProxyTunnel").mockResolvedValue(ready);
   const apply = vi.fn<ProxyTunnels["apply"]>();
+  const forceReconnect = vi.fn<ProxyTunnels["forceReconnect"]>();
+  const inspect = vi.spyOn(api, "previewProxyCleanup").mockResolvedValue(preview);
   const refresh = vi.fn<ProxyTunnels["refresh"]>().mockResolvedValue();
   const discover = vi.fn<ProxyTunnels["discover"]>().mockResolvedValue(statuses);
-  render(<ProxyPage
-    copy={uiCopy.en}
+  const view = (rows: ProxyStatus[]) => <ProxyPage
+    copy={copy}
     hosts={[{ id: "a", hostAlias: "alpha" }, { id: "b", hostAlias: "beta" }]}
     focusHostId={null}
-    tunnels={{ statuses, error: null, listeningError: null, refresh, apply, discover, discovering: false }}
+    tunnels={{ statuses: rows, error: null, listeningError: null, refresh, apply, discover, discovering: false, forceReconnect }}
     settings={defaultSettings} settingsSaving={false}
     onHosts={vi.fn()} onManualProxy={vi.fn()} onSaveSettings={vi.fn()}
-  />);
-  return { user: userEvent.setup(), probe, apply, refresh, discover };
+  />;
+  const { rerender } = render(view(statuses));
+  return { user: userEvent.setup(), probe, apply, refresh, discover, inspect, forceReconnect,
+    update: (rows: ProxyStatus[]) => rerender(view(rows)) };
 }
 
 test("tunnel details and help are opt-in and never initiate proxy actions", async () => {
@@ -69,6 +80,114 @@ test("retry and compatibility warnings stay visible without opening details", ()
   expect(screen.getByText(t.compatibility, { exact: false })).toBeVisible();
   expect(screen.getByText(t.retryIn(3, 54))).toBeVisible();
   expect(screen.getByText("SSH tunnel disconnected.")).toBeVisible();
+});
+
+test("only an accepted manual reconnect opens a single cleanup prompt on its own failure", async () => {
+  const t = uiCopy.en.proxy;
+  const { user, apply, inspect, forceReconnect, update } = page([stalled]);
+  const attempt: ProxyStatus = { ...stalled, phase: "starting", restartId: "manual-1", cleanupCandidate: false };
+  const failed = { ...stalled, restartId: attempt.restartId };
+  apply.mockImplementationOnce(async () => { update([attempt]); return attempt; });
+  expect(inspect).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: t.retry }));
+  const restart = screen.getByRole("button", { name: "Confirm · Reconnect" });
+  await waitFor(() => expect(restart).toBeEnabled());
+  await user.click(restart);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  update([failed]);
+  const dialog = within(await screen.findByRole("dialog", { name: t.cleanup + " · alpha" }));
+  expect(await dialog.findByText(t.cleanupEvidence)).toBeVisible();
+  expect(dialog.getByText("12345")).toBeVisible();
+  expect(dialog.getByText("3")).toBeVisible();
+  expect(dialog.getByText(t.secondsAgo(290))).toBeVisible();
+  expect(dialog.getByText("47100")).toBeVisible();
+  const confirm = dialog.getByRole("button", { name: "Confirm · " + t.cleanup });
+  expect(confirm).toHaveAccessibleDescription(t.cleanupRisk);
+  update([attempt]);
+  expect(confirm).toBeDisabled();
+  update([failed]);
+  expect(confirm).toBeEnabled();
+  await user.keyboard("{Escape}");
+  update([{ ...failed, retries: 4 }]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(inspect.mock.calls).toEqual([["a"]]);
+  expect(forceReconnect).not.toHaveBeenCalled();
+});
+
+test("a fixed port blocked by a previous protected tunnel opens the same check and requires confirmation", async () => {
+  const t = uiCopy.en.proxy;
+  const { user, probe, apply, inspect, forceReconnect, refresh } = page([{
+    ...stalled, phase: "error", options: { ...stalled.options, autoRecover: false }
+  }]);
+  probe.mockResolvedValue({ ...ready, managed: true, portAvailable: false, portOwner: "protected" });
+  await user.click(screen.getByRole("button", { name: t.retry }));
+  expect(await screen.findByText(t.cleanupEvidence)).toBeVisible();
+  expect(apply).not.toHaveBeenCalled();
+  expect(forceReconnect).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Confirm · " + t.cleanup }));
+  expect(inspect.mock.calls).toEqual([["a"]]);
+  expect(forceReconnect.mock.calls).toEqual([["a", "first"]]);
+  expect(await screen.findByText(t.cleanupAccepted("alpha"))).toBeVisible();
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+test("expired approval requires a fresh inspection and a changed tunnel blocks cleanup", async () => {
+  const t = uiCopy.en.proxy;
+  const { user, inspect, forceReconnect, update } = page([stalled]);
+  inspect.mockResolvedValueOnce({ ...preview, expiresInSecs: 0 })
+    .mockResolvedValueOnce({ ...preview, sshPid: 45678, confirmationId: "new" });
+  await user.click(screen.getByRole("button", { name: t.cleanup }));
+  expect(await screen.findByText(t.cleanupExpired)).toBeVisible();
+  const confirm = screen.getByRole("button", { name: "Confirm · " + t.cleanup });
+  expect(confirm).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: t.cleanupRefresh }));
+  expect(await screen.findByText("45678")).toBeVisible();
+  expect(confirm).toBeEnabled();
+  update([{ ...stalled, restartId: "another-attempt" }]);
+  expect(screen.getByText(t.cleanupChanged)).toBeVisible();
+  expect(confirm).toBeDisabled();
+  expect(forceReconnect).not.toHaveBeenCalled();
+});
+
+test("background retries, managed healthy and adopted tunnels cannot prompt for cleanup", async () => {
+  const { user, inspect, update } = page([{ ...stalled, phase: "running" }, { ...stalled, hostId: "b", adopted: true }]);
+  const t = uiCopy.en.proxy;
+  await user.click(screen.getByRole("checkbox", { name: t.selectAll }));
+  expect(screen.queryByRole("button", { name: t.cleanup })).toBeNull();
+  update([{ ...stalled, restartId: "not-requested-by-this-page" }]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(inspect).not.toHaveBeenCalled();
+});
+
+test("failed cleanup commands are localized and cannot reuse a consumed approval", async () => {
+  const t = uiCopy.zh.proxy;
+  const { user, forceReconnect, inspect } = page([stalled], uiCopy.zh);
+  forceReconnect.mockRejectedValueOnce(new Error("force_reconnect_proxy: Tunnel cleanup expired."));
+  inspect.mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview, confirmationId: "replacement" });
+  await user.click(screen.getByRole("button", { name: t.cleanup }));
+  expect(await screen.findByText(t.cleanupEvidence)).toBeVisible();
+  const confirm = screen.getByRole("button", { name: t.confirm + " · " + t.cleanup });
+  await user.click(confirm);
+  expect(await screen.findByRole("alert")).toHaveTextContent("请重新检查");
+  expect(confirm).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: t.cleanupRefresh }));
+  await waitFor(() => expect(confirm).toBeEnabled());
+  await user.click(confirm);
+  expect(forceReconnect.mock.calls).toEqual([["a", "first"], ["a", "replacement"]]);
+});
+
+test("a stale list response cannot overwrite a confirmed cleanup request", async () => {
+  let resolveList!: (rows: ProxyStatus[]) => void;
+  vi.spyOn(api, "listProxyTunnels").mockReturnValue(new Promise(resolve => { resolveList = resolve; }));
+  const status: ProxyStatus = { ...stalled, phase: "starting", cleanupCandidate: false };
+  const force = vi.spyOn(api, "forceReconnectProxy").mockResolvedValue(status);
+  const { result } = renderHook(() => useProxyTunnels({
+    enabled: true, visible: true, onNavigate: vi.fn(), onDisconnect: vi.fn()
+  }));
+  await act(async () => { await result.current.forceReconnect("a", "approved"); });
+  await act(async () => { resolveList([stalled]); });
+  expect(force.mock.calls).toEqual([["a", "approved"]]);
+  expect(result.current.statuses).toEqual([status]);
 });
 
 test("manual refresh receives inventory IDs and cancelling a legacy tunnel preview makes no changes", async () => {

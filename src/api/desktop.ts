@@ -11,6 +11,7 @@ import type {
   ProfileImportExport,
   ProfileApplyOptions,
   ProfilePatch,
+  ProxyCleanupPreview,
   ProxyPreview,
   ProxyStatus,
   RemoteCodexAction,
@@ -163,6 +164,9 @@ export const desktopApi: CodexHubApi = {
   refreshProxyTunnels: (hostIds) => requiredInvoke<ProxyStatus[]>("refresh_proxy_tunnels", { hostIds }),
   previewProxyTunnel: (hostId, remotePort) => requiredInvoke<ProxyPreview>("preview_proxy_tunnel", { hostId, remotePort }),
   setProxyTunnel: (hostId, action, options) => requiredInvoke<ProxyStatus>("set_proxy_tunnel", { hostId, action, options }),
+  // The backend owns the target identity. The UI only returns its single-use confirmation.
+  previewProxyCleanup: (hostId) => requiredInvoke<ProxyCleanupPreview>("preview_proxy_cleanup", { hostId }),
+  forceReconnectProxy: (hostId, confirmationId) => requiredInvoke<ProxyStatus>("force_reconnect_proxy", { hostId, confirmationId }),
   onProxyNavigate: async (handler) => {
     assertTauriRuntime("list_proxy_tunnels");
     return listen("proxy-navigate", () => handler());

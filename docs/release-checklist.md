@@ -1,7 +1,7 @@
 # CodexHub Release Checklist
 
-Date: 2026-12-23
-Version baseline: v0.6.2
+Date: 2026-12-28
+Version baseline: v0.6.3
 
 Use this checklist before any public `stable` release. The checklist is a gate for local validation and owner acceptance only; it does not upload, tag, push, or create a GitHub Release.
 
@@ -91,11 +91,11 @@ The updater foundation is stable-only. Windows signed updater assets are built b
 - The Windows, macOS, and Linux workflows upload updater assets to an existing GitHub Release only when manually dispatched with `upload_to_release=true`.
 - The Settings install button is disabled before an `available` result and uses Tauri signature verification before running the installer.
 - Signing private keys and passwords are supplied only through the trusted release environment.
-- Portable packaging remains manual/local for now; v0.6.2 Windows public Release keeps the updater-enabled setup installer as the only Windows app package.
+- Portable packaging remains manual/local for now; v0.6.3 Windows public Release keeps the updater-enabled setup installer as the only Windows app package.
 
 ## macOS Release Artifact
 
-The macOS workflow can build unsigned `.app`, `.dmg`, and updater `.app.tar.gz` artifacts on a GitHub-hosted macOS runner. The v0.6.2 public GitHub Release includes unsigned Apple Silicon macOS assets:
+The macOS workflow can build unsigned `.app`, `.dmg`, and updater `.app.tar.gz` artifacts on a GitHub-hosted macOS runner. The v0.6.3 public GitHub Release includes unsigned Apple Silicon macOS assets:
 
 ```text
 .github/workflows/build-macos-release.yml
@@ -135,6 +135,8 @@ The owner must test at least:
 - Add Server / bootstrap flow with one-time password handling on a safe test host.
 - Managed SSH config preview/write/rollback boundaries.
 - SSH alias test and remote Codex probe.
+- After a manual proxy reconnect is blocked by a verified stale tunnel, review **Force cleanup and reconnect**. Check that cancelling preserves the tunnel, a confirmed attempt reuses the port and verifies the relay, and background retries never request or reuse manual approval.
+- Check that a responsive proxy, new client, changed owner, unsupported guardian or expired confirmation prevents manual cleanup. Verify the Linux compatibility paths with the offline fixtures in `scripts/test-proxy-guard.py`.
 - Workspace Terminal local shell and real SSH connection, normal exit, transport loss, reconnect, PTY resize, search, scrollback, screen-reader mode, and large-paste confirmation.
 - Workspace Files local and remote SFTP browsing, pagination, bounded search, text/binary preview, create, rename, and create-if-absent copy.
 - Files delete/overwrite/rename recovery cards, restore, collision behavior, and separately confirmed permanent purge.

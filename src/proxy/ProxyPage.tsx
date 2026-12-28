@@ -8,7 +8,7 @@ import type { AppSettings, CloseButtonBehavior, NetworkProxyMode } from "../sett
 import { usePersonalInfoMasking } from "../ui/PersonalInfoMasking";
 import type { ProxyCopy } from "./copy";
 import { localizeProxyError } from "./copy";
-import { DetachProxyDialog, ProxyConfirmDialog, ProxyOptionsDialog, Switch } from "./ProxyDialog";
+import { cleanupCandidate, CleanupProxyDialog, DetachProxyDialog, ProxyConfirmDialog, ProxyOptionsDialog, Switch } from "./ProxyDialog";
 import type { ProxyRequest, TunnelRow } from "./ProxyDialog";
 import type { ProxyTunnels } from "./useProxyTunnels";
 import "./proxy.css";
@@ -142,7 +142,7 @@ function notAdopted(host: ProxyStatus) {
   return !host.adopted && !host.enabled && host.phase === "error";
 }
 
-function HostRow({ row, copy: t, selected, disabled, direct, onSelect, onAction, onEdit, onDetach }: {
+function HostRow({ row, copy: t, selected, disabled, direct, onSelect, onAction, onEdit, onDetach, onCleanup }: {
   row: TunnelRow;
   copy: ProxyCopy;
   selected: boolean;
@@ -152,6 +152,7 @@ function HostRow({ row, copy: t, selected, disabled, direct, onSelect, onAction,
   onAction: (action: ProxyRequest["action"]) => void;
   onEdit: () => void;
   onDetach: () => void;
+  onCleanup: () => void;
 }) {
   const personal = usePersonalInfoMasking();
   const locked = changing(row) || disabled;
@@ -166,6 +167,7 @@ function HostRow({ row, copy: t, selected, disabled, direct, onSelect, onAction,
   const idle = row.phase === "off" && !row.connections && !row.bytesUp && !row.bytesDown;
   const route = row.localPort !== null ? (remote ?? "—") + " → " + row.localPort : String(remote ?? (unclaimed ? "—" : t.auto));
   const resume = paused ? t.resume : retry ? t.retry : t.actions.restart;
+  const canInspect = cleanupCandidate(row);
   return (
     <article className="proxyHost" aria-label={name} data-selected={selected} data-phase={row.phase}>
       <div className="proxyRow">
@@ -229,7 +231,7 @@ function HostRow({ row, copy: t, selected, disabled, direct, onSelect, onAction,
         <p className="proxyWarning">{t.guardUnavailable}</p>}
       {row.needsReconnect && <p className="proxyWarning">{t.reconnect}</p>}
       {row.adopted && (
-        <div className="proxyGroup proxyAdoption">
+        <div className="proxyGroup proxyHostNotice">
           <p className="proxyWarning"><strong>{t.adopted}</strong> · {t.compatibility}</p>
           <ActionButton size="sm" disabled={locked} onClick={onDetach}>{t.detach}</ActionButton>
         </div>
@@ -237,8 +239,11 @@ function HostRow({ row, copy: t, selected, disabled, direct, onSelect, onAction,
       {unclaimed && <p className="proxyWarning">{t.failedAdoption}</p>}
       {row.legacy && !row.adopted && !unclaimed && <p className="proxyWarning">{t.legacy}</p>}
       {row.retryInSecs !== null && <p>{t.retryIn(row.retries, row.retryInSecs)}</p>}
-      {row.message && !row.needsReconnect && (
-        <p className={retry ? "proxyIssue" : ""}>{personal.maskText(localizeProxyError(t, formatInvokeError(row.message)))}</p>
+      {(canInspect || (row.message && !row.needsReconnect)) && (
+        <div className="proxyGroup proxyHostNotice">
+          {row.message && <p className={retry ? "proxyIssue" : ""}>{personal.maskText(localizeProxyError(t, formatInvokeError(row.message)))}</p>}
+          {canInspect && <ActionButton size="sm" disabled={locked || unavailable} onClick={onCleanup}>{t.cleanup}</ActionButton>}
+        </div>
       )}
     </article>
   );
@@ -254,6 +259,8 @@ export default function ProxyPage(props: ProxyPageProps) {
   const [editing, setEditing] = useState<{ row: TunnelRow; draft: ProxyOptions } | null>(null);
   const [request, setRequest] = useState<ProxyRequest | null>(null);
   const [detaching, setDetaching] = useState<TunnelRow | null>(null);
+  const [cleanup, setCleanup] = useState<TunnelRow | null>(null);
+  const manualRestarts = useRef(new Map<string, string>());
   const [notice, setNotice] = useState("");
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const checkAll = useRef<HTMLInputElement>(null);
@@ -304,6 +311,28 @@ export default function ProxyPage(props: ProxyPageProps) {
   useEffect(() => {
     if (checkAll.current) checkAll.current.indeterminate = !allSelected && targets.length > 0;
   }, [allSelected, targets.length]);
+
+  // Only this page's own manual requests can open a dialog. Consume each attempt before showing it.
+  useEffect(() => {
+    if (request || editing || detaching || cleanup || disabled || direct) return;
+    for (const [id, restartId] of manualRestarts.current) {
+      const row = rows.find(item => item.hostId === id);
+      if (row?.restartId === restartId && row.phase === "starting") continue;
+      manualRestarts.current.delete(id);
+      if (row?.restartId === restartId && cleanupCandidate(row)) {
+        setNotice("");
+        setCleanup(row);
+        break;
+      }
+    }
+  }, [rows, request, editing, detaching, cleanup, disabled, direct]);
+
+  function openCleanup(row: TunnelRow) {
+    manualRestarts.current.delete(row.hostId);
+    setNotice("");
+    setRequest(null);
+    setCleanup(row);
+  }
 
   return (
     <div className="proxyPage">
@@ -379,11 +408,19 @@ export default function ProxyPage(props: ProxyPageProps) {
                   ? open({ action, hosts: [{ ...row, options: inactive(row.hostId).options }], separate: true })
                   : open({ action, hosts: [row] })}
                 onEdit={() => setEditing({ row, draft: row.options })}
+                onCleanup={() => openCleanup(row)}
                 onDetach={() => { setNotice(""); setDetaching(row); }} />
             ))}
           </>
         )}
       </section>
+      {cleanup && <CleanupProxyDialog host={cleanup} current={rows.find(row => row.hostId === cleanup.hostId)}
+        copy={t} tunnels={tunnels} disabled={disabled || direct} onClose={() => setCleanup(null)}
+        onDone={() => {
+          setNotice(t.cleanupAccepted(cleanup.alias));
+          setCleanup(null);
+          void tunnels.refresh();
+        }} />}
       {detaching && <DetachProxyDialog host={detaching} copy={t} tunnels={tunnels}
         onClose={() => setDetaching(null)}
         onDone={() => {
@@ -395,7 +432,9 @@ export default function ProxyPage(props: ProxyPageProps) {
         onClose={() => setEditing(null)} onSubmit={open} />}
       {request && <ProxyConfirmDialog request={request} copy={t} tunnels={tunnels}
         onClose={() => setRequest(null)}
-        onDone={(n, skipped) => {
+        onBlockedRestart={openCleanup}
+        onDone={(n, skipped, restart) => {
+          if (restart?.restartId) manualRestarts.current.set(restart.hostId, restart.restartId);
           setNotice(t.done(n) + (skipped.length ? " " + t.skipped(skipped.length) : ""));
           setSelected(new Set(skipped));
           setEditing(null);

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { api, formatInvokeError } from "../api";
 import { ActionButton, StatusBadge } from "../components/UI";
-import type { ProxyAction, ProxyOptions, ProxyPreview, ProxyStatus } from "../models";
+import type { ProxyAction, ProxyCleanupPreview, ProxyOptions, ProxyPreview, ProxyStatus } from "../models";
 import { ModalFrame } from "../ui/ModalFrame";
 import { usePersonalInfoMasking } from "../ui/PersonalInfoMasking";
 import type { ProxyCopy } from "./copy";
@@ -169,6 +169,116 @@ export function DetachProxyDialog({ host, copy, tunnels, onClose, onDone }: {
   );
 }
 
+export function cleanupCandidate(host: TunnelRow) {
+  return host.enabled && !host.adopted && !host.missing && host.cleanupCandidate === true &&
+    (host.phase === "retrying" || host.phase === "error");
+}
+
+export function CleanupProxyDialog({ host, current, copy, tunnels, disabled, onClose, onDone }: {
+  host: TunnelRow;
+  current?: TunnelRow;
+  copy: ProxyCopy;
+  tunnels: ProxyTunnels;
+  disabled: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const personal = usePersonalInfoMasking();
+  const [preview, setPreview] = useState<(ProxyCleanupPreview & { expiresAt: number }) | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [invalidated, setInvalidated] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const port = host.remotePort ?? host.options.remotePort;
+  // A background retry briefly switches the same tunnel to Starting. Keep its preview, but block submission.
+  const retrying = current?.phase === "starting";
+  const changed = invalidated || !current || current.missing || current.adopted || !current.enabled ||
+    current.restartId !== host.restartId || current.alias !== host.alias ||
+    (current.remotePort ?? current.options.remotePort) !== port || (!retrying && !cleanupCandidate(current));
+
+  useEffect(() => {
+    if (changed) {
+      setInvalidated(true);
+      return;
+    }
+    let active = true;
+    let expiry: number | undefined;
+    // A cancelled inspection never queues a cleanup. Refresh discards the previous approval.
+    const timer = window.setTimeout(() => {
+      void api.previewProxyCleanup(host.hostId).then((result) => {
+        if (!active) return;
+        if (result.remotePort !== port || !result.confirmationId) {
+          setError(copy.cleanupChanged);
+          return;
+        }
+        const ttl = result.expiresInSecs * 1000;
+        setPreview({ ...result, expiresAt: Date.now() + ttl });
+        expiry = window.setTimeout(() => setExpired(true), ttl);
+      }).catch((reason: unknown) => {
+        if (active) setError(formatInvokeError(reason));
+      });
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); window.clearTimeout(expiry); };
+  }, [attempt, changed, host.hostId, port, copy.cleanupChanged]);
+
+  const checking = !preview && !error;
+  const locked = disabled || changed || retrying || busy;
+  async function confirm() {
+    if (locked || expired || !preview || error) return;
+    if (Date.now() >= preview.expiresAt) {
+      setExpired(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      await tunnels.forceReconnect(host.hostId, preview.confirmationId);
+      onDone();
+    } catch (reason) {
+      setPreview(null);
+      setError(formatInvokeError(reason));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title={copy.cleanup + " · " + host.alias} close={copy.close} busy={busy} onClose={onClose}>
+      {changed && !busy ? <p role="alert" className="proxyIssue">{copy.cleanupChanged}</p> : <>
+        {checking && <p role="status">{copy.cleanupCheck}</p>}
+        {preview && <>
+          <p>{copy.cleanupEvidence}</p>
+          <dl className="proxyCleanupFacts">
+            <div><dt>{copy.remote}</dt><dd>{preview.remotePort}</dd></div>
+            <div><dt>{copy.cleanupPid}</dt><dd>{preview.sshPid}</dd></div>
+            <div><dt>{copy.cleanupClients}</dt><dd>{preview.connections}</dd></div>
+            <div><dt>{copy.cleanupPulse}</dt><dd>{copy.secondsAgo(preview.heartbeatSeconds)}</dd></div>
+          </dl>
+          <p className="proxyWarning" id="proxy-cleanup-risk">{copy.cleanupRisk}</p>
+          <p>{copy.reload}</p>
+          {expired && !busy && <p role="alert" className="proxyIssue">{copy.cleanupExpired}</p>}
+        </>}
+        {retrying && !busy && <p role="status">{copy.cleanupRetrying}</p>}
+        {(error || tunnels.error) && <p className="proxyIssue" role="alert">
+          {personal.maskText(localizeProxyError(copy, error ?? tunnels.error ?? ""))}
+        </p>}
+      </>}
+      <div className="modalActions">
+        <ActionButton disabled={busy} onClick={onClose}>{copy.cancel}</ActionButton>
+        {!changed && <ActionButton disabled={locked || checking} onClick={() => {
+          setPreview(null);
+          setError(null);
+          setExpired(false);
+          setAttempt(n => n + 1);
+        }}>{copy.cleanupRefresh}</ActionButton>}
+        <ActionButton variant="danger" loading={busy} disabled={locked || !preview || expired || !!error}
+          aria-describedby={preview && !changed ? "proxy-cleanup-risk" : undefined} onClick={() => void confirm()}>
+          {copy.confirm + " · " + copy.cleanup}
+        </ActionButton>
+      </div>
+    </Dialog>
+  );
+}
+
 function portUsable(host: TunnelRow, result: ProxyPreview) {
   if (result.portAvailable) return true;
   if (result.remotePort !== (host.options.remotePort ?? host.remotePort)) return false;
@@ -243,12 +353,13 @@ function Diagnostic({ host, copy, result }: { host: TunnelRow; copy: ProxyCopy; 
   );
 }
 
-export function ProxyConfirmDialog({ request, copy, tunnels, onClose, onDone }: {
+export function ProxyConfirmDialog({ request, copy, tunnels, onClose, onDone, onBlockedRestart }: {
   request: ProxyRequest;
   copy: ProxyCopy;
   tunnels: ProxyTunnels;
   onClose: () => void;
-  onDone: (accepted: number, skipped: string[]) => void;
+  onDone: (accepted: number, skipped: string[], restart?: ProxyStatus) => void;
+  onBlockedRestart: (host: TunnelRow) => void;
 }) {
   const personal = usePersonalInfoMasking();
   const { action, hosts } = request;
@@ -264,14 +375,28 @@ export function ProxyConfirmDialog({ request, copy, tunnels, onClose, onDone }: 
     (action !== "save" || hosts.some((host) => host.enabled && host.phase !== "paused"));
   const label = request.separate ? copy.separate : copy.actions[action];
 
+  // A fixed port may block a manual retry before a restart job can be queued.
+  useEffect(() => {
+    if (action !== "restart" || hosts.length !== 1 || !cleanupCandidate(hosts[0])) return;
+    const host = hosts[0];
+    const check = checks.get(host.hostId);
+    if (!check?.blocked || !("result" in check)) return;
+    const result = check.result;
+    if (result.launcherReady && result.localPort && !result.portAvailable &&
+        result.remotePort === (host.remotePort ?? host.options.remotePort) &&
+        (result.portOwner === "recoverable" || result.portOwner === "protected")) onBlockedRestart(host);
+  }, [action, hosts, checks, onBlockedRestart]);
+
   async function confirm() {
     if (busy || waiting || action === "check" || !pending.length) return;
     setBusy(true);
     const failures = new Map<string, string>();
+    let restart: ProxyStatus | undefined;
     // Each host is queued separately. Retry only the hosts rejected by the backend.
     for (const host of pending) {
       try {
-        await tunnels.apply(host.hostId, action, host.options);
+        const status = await tunnels.apply(host.hostId, action, host.options);
+        if (action === "restart" && hosts.length === 1 && !host.adopted) restart = status;
       } catch (error) {
         failures.set(host.hostId, formatInvokeError(error));
       }
@@ -280,7 +405,7 @@ export function ProxyConfirmDialog({ request, copy, tunnels, onClose, onDone }: 
     setBusy(false);
     setAccepted(total);
     setIssues(failures);
-    if (!failures.size) onDone(total, hosts.filter((host) => checks.get(host.hostId)?.blocked).map((host) => host.hostId));
+    if (!failures.size) onDone(total, hosts.filter((host) => checks.get(host.hostId)?.blocked).map((host) => host.hostId), restart);
   }
 
   return (
