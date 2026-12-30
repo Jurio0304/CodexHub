@@ -6562,8 +6562,15 @@ function MonitorSummaryTile({
   tone: MonitorMeterTone;
   value?: string;
 }) {
+  // Use the raw sample so display rounding cannot trigger an early warning.
+  const highUsage = meterValue != null && meterValue >= 90;
   return (
-    <div className="monitorSummaryTile" data-stale={stale || undefined} title={title}>
+    <div
+      className="monitorSummaryTile"
+      data-high-usage={highUsage || undefined}
+      data-stale={stale || undefined}
+      title={title}
+    >
       <div>
         <span>{label}</span>
         {value ? <strong>{value}</strong> : null}

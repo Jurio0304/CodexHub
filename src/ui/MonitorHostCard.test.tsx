@@ -60,12 +60,28 @@ describe("host resource summary", () => {
     expect(storage).not.toHaveAttribute("data-stale");
   });
 
-  test("marks a retained reading and clears that indication after a fresh sample", () => {
-    const stale = snapshot();
+  test("warns independently at 90% using raw usage and aggregate GPU memory", () => {
+    const sample = snapshot();
+    sample.memory!.usedPercent = 90;
+    sample.cpu!.usagePercent = 89.99;
+    sample.gpus = [8, 10].map((used, index) => ({
+      vendor: "nvidia", index: String(index), uuid: null, name: "GPU", status: "ok",
+      memoryMode: "dedicated", utilizationPercent: 10, memoryUsedBytes: used * 1024 ** 3,
+      memoryTotalBytes: 10 * 1024 ** 3, temperatureC: null, powerWatts: null,
+      driverVersion: null, processes: []
+    }));
+    const { container } = renderCard(sample);
+    const tiles = container.querySelectorAll(".monitorSummaryTile");
+    expect(Array.from(tiles, (tile) => tile.hasAttribute("data-high-usage"))).toEqual([true, false, false, true]);
+  });
+
+  test("clears both the retained reading and its warning after a fresh sample", () => {
+    const stale = snapshot(0);
     stale.sampledAt = "2026-10-12T08:01:00Z";
     const { container, rerender } = renderCard(stale);
     const storage = container.querySelector(".monitorSummaryGrid > :nth-child(2)");
     expect(storage).toHaveAttribute("data-stale", "true");
+    expect(storage).toHaveAttribute("data-high-usage", "true");
     expect(storage).toHaveAttribute("title", expect.stringContaining("Last storage sample"));
     rerender(
       <MonitorHostCard
@@ -75,6 +91,7 @@ describe("host resource summary", () => {
       />
     );
     expect(storage).not.toHaveAttribute("data-stale");
+    expect(storage).not.toHaveAttribute("data-high-usage");
   });
 
   test("shows exhausted capacity in Chinese and keeps unknown samples distinct from zero", () => {
@@ -87,5 +104,6 @@ describe("host resource summary", () => {
     const unknown = renderCard(null).container.querySelector(".monitorSummaryGrid > :nth-child(2)");
     expect(unknown?.querySelector("small")).toHaveTextContent(uiCopy.en.hosts.unknown);
     expect(unknown).not.toHaveTextContent("0 B");
+    expect(unknown).not.toHaveAttribute("data-high-usage");
   });
 });

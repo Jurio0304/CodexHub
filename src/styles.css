@@ -2008,6 +2008,25 @@ tr:last-child td {
   background: var(--surface-muted);
 }
 
+.monitorSummaryTile[data-high-usage="true"] {
+  /* Offset the thicker border so readings stay in place across refreshes. */
+  border: 2px solid #dc4242;
+  padding: 7px 8px;
+  background: color-mix(in srgb, #ff0000 18%, var(--surface-muted));
+}
+
+.monitorSummaryTile[data-high-usage="true"] span {
+  color: color-mix(in srgb, var(--text-muted) 50%, var(--text));
+}
+
+.monitorSummaryTile[data-high-usage="true"] strong {
+  color: color-mix(in srgb, var(--text) 75%, light-dark(black, white));
+}
+
+.monitorSummaryTile[data-high-usage="true"] small {
+  color: color-mix(in srgb, var(--text-faint) 45%, var(--text));
+}
+
 .monitorSummaryTile div {
   display: flex;
   align-items: baseline;
